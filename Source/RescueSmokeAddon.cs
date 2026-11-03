@@ -31,7 +31,24 @@ namespace RescueSmoke
             }
 
             Instance = this;
+            LoadVolumeShader();
             DontDestroyOnLoad(gameObject);
+        }
+
+        /// <summary>
+        /// 启动时尝试加载体积 shader（bundle 缺失/损坏不影响触发，SmokeVolume 会回退占位材质）。
+        /// 只尝试一次；失败后的重试由 <see cref="SmokeShaderLoader.Load"/> 在每次生成时自然触发。
+        /// </summary>
+        private static void LoadVolumeShader()
+        {
+            Shader shader = SmokeShaderLoader.Load();
+            if (shader != null)
+            {
+                Debug.Log("[RescueSmoke] shader loaded: " + shader.name);
+                return;
+            }
+
+            Debug.LogWarning("[RescueSmoke] volume shader unavailable; placeholder material in use");
         }
 
         /// <summary>每帧剔除已被销毁（生命周期结束/场景卸载）的烟源引用。</summary>

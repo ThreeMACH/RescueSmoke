@@ -5,8 +5,8 @@ namespace RescueSmoke
 {
     /// <summary>
     /// 单个烟源（世界轴对齐的立方体占位盒）。
-    /// Task 3 只验证渲染管线：临时使用 Unity 内置半透明 shader，用材质颜色 alpha
-    /// 做淡入/淡出；Task 4 起把 <see cref="Init"/> 里创建的材质换成真体积 raymarch 材质。
+    /// Task 4 起优先使用 bundle 里的 <c>RescueSmoke/Volume</c> raymarch 材质；
+    /// 加载不到时回退到 Unity 内置半透明 shader（占位路径保持不变）。
     /// 由 <see cref="RescueSmokeAddon.Spawn"/> 创建 GameObject 并调用 <see cref="Init"/>。
     /// </summary>
     public class SmokeVolume : MonoBehaviour
@@ -19,6 +19,19 @@ namespace RescueSmoke
 
         private const string TintColorProperty = "_TintColor";
         private const string ColorProperty = "_Color";
+        private const string BaseColorProperty = "_BaseColor";
+        private const string BoxSizeProperty = "_BoxSize";
+        private const string CenterProperty = "_Center";
+        private const string DensityProperty = "_Density";
+        private const string StepsProperty = "_Steps";
+        private const string SoftProperty = "_Soft";
+        private const string AgeProperty = "_Age";
+
+        /// <summary>体积 shader 的固定密度（Task 4 先不加噪声，Task 5 再扩展）。</summary>
+        private const float DefaultDensity = 0.9f;
+
+        /// <summary>软深度距离（米）：避免烟贴地/贴船时被硬切。</summary>
+        private const float SoftDistance = 1.5f;
 
         private static Shader _shader;
 
@@ -28,6 +41,11 @@ namespace RescueSmoke
         private float _duration = 240f;
         private float _age;
         private bool _initialized;
+        private bool _isVolumeMaterial;
+        private Vector3 _center;
+        private Vector3 _boxSize;
+        private int _steps = 48;
+        private float _density = DefaultDensity;
 
         /// <summary>生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
@@ -54,9 +72,14 @@ namespace RescueSmoke
             _age = Mathf.Clamp(float.IsNaN(startAge) ? 0f : startAge, 0f, _duration);
             _initialized = true;
 
+            _center = worldPos;
+            _boxSize = new Vector3(width, height, width);
+            _steps = Mathf.Max(1, effective.steps);
+            _density = DefaultDensity;
+
             transform.position = worldPos;
             transform.rotation = Quaternion.identity;
-            transform.localScale = new Vector3(width, height, width);
+            transform.localScale = _boxSize;
 
             MeshFilter filter = GetComponent<MeshFilter>();
             if (filter == null)
@@ -76,19 +99,31 @@ namespace RescueSmoke
 
             if (_material == null)
             {
-                Shader shader = ResolveShader();
-                if (shader == null)
+                Shader volumeShader = SmokeShaderLoader.Load();
+                if (volumeShader != null)
                 {
-                    // ResolveShader 已 LogError；保留对象走完生命周期，避免残留。
-                    return;
+                    _material = new Material(volumeShader);
+                    _material.name = "RescueSmokeVolume";
+                    _isVolumeMaterial = true;
+                }
+                else
+                {
+                    Shader shader = ResolveShader();
+                    if (shader == null)
+                    {
+                        // ResolveShader 已 LogError；保留对象走完生命周期，避免残留。
+                        return;
+                    }
+
+                    _material = new Material(shader);
+                    _material.name = "RescueSmokeVolume";
+                    _isVolumeMaterial = false;
                 }
 
-                _material = new Material(shader);
-                _material.name = "RescueSmokeVolume";
                 _renderer.sharedMaterial = _material;
             }
 
-            ApplyAlpha(AlphaForAge());
+            ApplyMaterialState(AlphaForAge());
         }
 
         private void Update()
@@ -105,7 +140,7 @@ namespace RescueSmoke
                 return;
             }
 
-            ApplyAlpha(AlphaForAge());
+            ApplyMaterialState(AlphaForAge());
         }
 
         private void OnDestroy()
@@ -115,6 +150,39 @@ namespace RescueSmoke
                 Destroy(_material);
                 _material = null;
             }
+        }
+
+        private void ApplyMaterialState(float alpha)
+        {
+            if (_isVolumeMaterial)
+            {
+                ApplyVolumeProperties(alpha);
+            }
+            else
+            {
+                ApplyAlpha(alpha);
+            }
+        }
+
+        /// <summary>
+        /// 把世界轴对齐体积盒参数写给 raymarch 材质：颜色、尺寸、中心、密度、步进数、
+        /// 软深度与生命周期进度。<paramref name="alpha"/> 用于保持原有的淡入/淡出：
+        /// 该 shader 的透明度由密度累积得到、没有独立 alpha 输入，因此按密度缩放实现。
+        /// </summary>
+        private void ApplyVolumeProperties(float alpha)
+        {
+            if (_material == null)
+            {
+                return;
+            }
+
+            _material.SetColor(BaseColorProperty, _baseColor);
+            _material.SetVector(BoxSizeProperty, new Vector4(_boxSize.x, _boxSize.y, _boxSize.z, 0f));
+            _material.SetVector(CenterProperty, new Vector4(_center.x, _center.y, _center.z, 0f));
+            _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha));
+            _material.SetFloat(StepsProperty, _steps);
+            _material.SetFloat(SoftProperty, SoftDistance);
+            _material.SetFloat(AgeProperty, Age01);
         }
 
         /// <summary>当前时刻的 alpha：前 1.5 s 淡入，最后 20 s 淡出（短生命周期按比例缩短）。</summary>
