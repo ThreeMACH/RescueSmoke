@@ -1,3 +1,6 @@
 bin/
 obj/
 
+# build.ps1 输出：可重建，不入库（发布包在 M4 单独打）
+GameData/RescueSmoke/Plugins/*.dll
+
