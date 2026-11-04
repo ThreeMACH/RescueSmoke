@@ -28,7 +28,11 @@ namespace RescueSmoke
         private const float WindSmoothSeconds = 1.5f;
 
         /// <summary>顶部最大倾斜偏移（米）：约 13°（高度 22 m）。</summary>
-        private const float MaxLeanMeters = 5f;
+        /// <summary>强风时的最大倾斜上限（米）：风暴/龙卷风时约 24°。</summary>
+        private const float MaxLeanMeters = 10f;
+
+        /// <summary>弱风时的最小倾斜上限（米）：平时约 13°。</summary>
+        private const float MinLeanMeters = 5f;
 
         /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
         private const float DefaultFadeOutSeconds = 15f;
@@ -389,10 +393,12 @@ namespace RescueSmoke
             Vector3 right = Vector3.Cross(_up, helper).normalized;
             Vector3 fwd = Vector3.Cross(right, _up).normalized;
 
+            // 倾斜上限随风速增大：微风约 5 m（13°），风暴/龙卷风最多 10 m（约 24°）。
+            float leanCap = Mathf.Clamp(windXZ.magnitude * 0.45f, MinLeanMeters, MaxLeanMeters);
             WindMath.Lean2 lean = WindMath.ClampLean(
                 Vector3.Dot(windXZ, right),
                 Vector3.Dot(windXZ, fwd),
-                MaxLeanMeters);
+                leanCap);
 
             _leanLocal = new Vector2(lean.x, lean.y);
 

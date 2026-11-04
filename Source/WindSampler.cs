@@ -141,10 +141,6 @@ namespace RescueSmoke
                 {
                     source = "nw-bridge";
                 }
-                else if (TrySampleNaturesFury(out wind))
-                {
-                    source = "nf";
-                }
                 else if (TrySampleVefx(worldPos, universalTime, out wind))
                 {
                     source = "vefx";
@@ -161,6 +157,23 @@ namespace RescueSmoke
                 WarnOnce(ref _chainWarned, "wind chain", exception);
                 wind = DefaultWind;
                 source = "default";
+            }
+
+            // Nature's Fury 的局部风（龙卷风/风暴，仅飞行器处）：
+            // 只有它比基础风更强时才采用，不叠加（避免龙卷风时双算）。
+            // 无风暴/无数据时它返回零，不会覆盖 WindUnifier/Keystone 的正常风。
+            try
+            {
+                Vector3 nfWind;
+                if (TrySampleNaturesFury(out nfWind) && nfWind.sqrMagnitude > wind.sqrMagnitude)
+                {
+                    wind = nfWind;
+                    source = "nf";
+                }
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _chainWarned, "naturesfury", exception);
             }
 
             wind = Sanitize(wind);
