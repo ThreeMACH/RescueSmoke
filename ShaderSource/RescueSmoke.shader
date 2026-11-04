@@ -8,6 +8,7 @@ Shader "RescueSmoke/Volume"
         _AmbientColor ("Ambient Color", Color) = (0.55, 0.65, 0.82, 1)
         _Density ("Density (1/m)", Float) = 0.45
         _BasePos ("Base Pos (world)", Vector) = (0,0,0,0)
+        _Up ("Up (world)", Vector) = (0,1,0,0)
         _BoxSize ("Box Size (m)", Vector) = (24,28,24,0)
         _Center ("Box Center (world)", Vector) = (0,0,0,0)
         _Steps ("Steps", Float) = 48
@@ -58,6 +59,7 @@ Shader "RescueSmoke/Volume"
             float4 _RimColor;
             float4 _AmbientColor;
             float4 _BasePos;
+            float4 _Up;
             float4 _BoxSize;
             float4 _Center;
             float4 _Lean;
@@ -169,8 +171,15 @@ Shader "RescueSmoke/Volume"
             float densityAt(float3 p, out float shapeOut, out float hOut, out float2 d2Out)
             {
                 float3 base = _BasePos.xyz;
+                float3 up = normalize(_Up.xyz + 1e-6);
                 float H = max(_BoxSize.y, 0.001);
-                float h = saturate((p.y - base.y) / H);
+                float3 rel = p - base;
+                float h = saturate(dot(rel, up) / H);
+
+                // local horizontal basis (right/up/fwd)
+                float3 helper = abs(up.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 right = normalize(cross(up, helper));
+                float3 fwd = cross(right, up);
 
                 // low-frequency domain warping
                 float3 q = p * (_NoiseScale * 0.55) + _Seed;
@@ -191,8 +200,9 @@ Shader "RescueSmoke/Volume"
                     * (1.0 + 0.22 * (n - 0.5))
                     * saturate(_Grow);
 
-                float2 d2 = p.xz - _BasePos.xz;
-                float r = length(d2);
+                float3 radialVec = rel - up * dot(rel, up);
+                float2 d2 = float2(dot(radialVec, right), dot(radialVec, fwd));
+                float r = length(radialVec);
                 float rn = r / max(radius, 0.001);
 
                 float core = 1.0 - smoothstep(0.60, 1.02, rn);
@@ -207,9 +217,11 @@ Shader "RescueSmoke/Volume"
                 // only a thin ground-level haze; must not read as a wide skirt
                 shape += radial * 0.30 * exp(-h * 18.0) * smoothstep(-0.02, 0.02, h);
 
-                // side fade (x/z only; do not fade the bottom)
+                // side fade in local box space (x/z only; do not fade the bottom)
                 float3 halfBox = _BoxSize.xyz * 0.5;
-                float3 bd = (halfBox - abs(p - _Center.xyz)) / max(halfBox, 0.001);
+                float3 pL = float3(dot(rel, right), dot(rel, up), dot(rel, fwd));
+                float3 centerL = float3(0.0, halfBox.y, 0.0);
+                float3 bd = (halfBox - abs(pL - centerL)) / max(halfBox, 0.001);
                 float sideFade = smoothstep(0.0, 0.10, min(bd.x, bd.z));
 
                 shape *= sideFade;
@@ -250,8 +262,18 @@ Shader "RescueSmoke/Volume"
                     discard;
                 rd = normalize(rd);
 
+                // ray/OBB intersection: transform the ray into the local basis
+                // (origin = base, y = local up) so t stays in world meters.
+                float3 up = normalize(_Up.xyz + 1e-6);
+                float3 helper = abs(up.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                float3 right = normalize(cross(up, helper));
+                float3 fwd = cross(right, up);
+                float3 relRo = ro - _BasePos.xyz;
+                float3 roL = float3(dot(relRo, right), dot(relRo, up), dot(relRo, fwd));
+                float3 rdL = float3(dot(rd, right), dot(rd, up), dot(rd, fwd));
+
                 float3 halfBox = _BoxSize.xyz * 0.5;
-                float2 tb = rayBox(ro, rd, _Center.xyz, halfBox);
+                float2 tb = rayBox(roL, rdL, float3(0.0, halfBox.y, 0.0), halfBox);
                 if (tb.x > tb.y || tb.y < 0.0)
                     discard;
 

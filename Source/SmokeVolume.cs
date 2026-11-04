@@ -52,6 +52,7 @@ namespace RescueSmoke
         private const string AmbientColorProperty = "_AmbientColor";
         private const string DensityProperty = "_Density";
         private const string BasePosProperty = "_BasePos";
+        private const string UpProperty = "_Up";
         private const string BoxSizeProperty = "_BoxSize";
         private const string CenterProperty = "_Center";
         private const string StepsProperty = "_Steps";
@@ -88,6 +89,7 @@ namespace RescueSmoke
         private bool _initialized;
         private bool _isVolumeMaterial;
         private Vector3 _basePos;
+        private Vector3 _up = Vector3.up;
         private Vector3 _center;
         private Vector3 _boxSize;
         private float _height = 22f;
@@ -179,6 +181,8 @@ namespace RescueSmoke
             _initialized = true;
 
             _basePos = new Vector3(worldPos.x, worldPos.y, worldPos.z);
+            // KSP 飞行场景的世界 y 轴是行星极轴，不是当地「上」；烟柱必须沿当地地表法线。
+            _up = ResolveUp(worldPos);
             _height = height;
             _bottomRadius = bottomWidth * 0.5f;
             _topRadius = topWidth * 0.5f;
@@ -186,7 +190,7 @@ namespace RescueSmoke
             // 盒宽固定：顶部直径 + 余量，给域扭曲/薄边留空间；不随年龄变宽。
             float width = topWidth * 1.5f + 4f;
             _boxSize = new Vector3(width, height, width);
-            _center = _basePos + Vector3.up * (height * 0.5f);
+            _center = _basePos + _up * (height * 0.5f);
 
             _follow = follow;
             _footOffset = SanitizeScale(footOffset, 0.9f);
@@ -200,8 +204,8 @@ namespace RescueSmoke
             _soft = SoftDistance;
             _nearFade = NearFadeMeters;
 
-            transform.position = _center - Vector3.up * (height * 0.5f);
-            transform.rotation = Quaternion.identity;
+            transform.position = _center;
+            transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
             transform.localScale = _boxSize;
 
             MeshFilter filter = GetComponent<MeshFilter>();
@@ -248,6 +252,7 @@ namespace RescueSmoke
             }
 
             ApplyMaterialState(CurrentIntensity());
+            Debug.Log("[RescueSmoke] anchor base=" + _basePos + " up=" + _up);
         }
 
         private void Update()
@@ -301,6 +306,8 @@ namespace RescueSmoke
                 _basePos,
                 raw,
                 FollowSmoothing.BlendFactor(Time.deltaTime, FollowTimeConstant));
+            // up 变化很慢，只在锚点实际移动时重算。
+            _up = ResolveUp(_basePos);
             _boxDirty = true;
         }
 
@@ -326,10 +333,11 @@ namespace RescueSmoke
         {
             if (_boxDirty)
             {
-                _center = _basePos + Vector3.up * (_height * 0.5f);
+                // 盒体中心在 base + up*H/2，并绕世界 up 轴旋转，使局部 y 指向当地 up。
+                _center = _basePos + _up * (_height * 0.5f);
 
-                transform.position = _center - Vector3.up * (_height * 0.5f);
-                transform.rotation = Quaternion.identity;
+                transform.position = _center;
+                transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
                 transform.localScale = _boxSize;
                 _boxDirty = false;
             }
@@ -338,14 +346,36 @@ namespace RescueSmoke
             if (cam != null)
             {
                 Vector3 camPos = cam.transform.position;
-                bool inside =
-                    Mathf.Abs(camPos.x - _center.x) <= _boxSize.x * 0.5f + 0.25f &&
-                    Mathf.Abs(camPos.y - _center.y) <= _boxSize.y * 0.5f + 0.25f &&
-                    Mathf.Abs(camPos.z - _center.z) <= _boxSize.z * 0.5f + 0.25f;
+                Vector3 rel = camPos - _basePos;
+                float along = Vector3.Dot(rel, _up);
+                Vector3 radial = rel - _up * along;
+                float radialLimit = _boxSize.x * 0.5f + 0.25f;
+                bool inside = along >= -0.25f && along <= _height + 0.25f &&
+                              radial.sqrMagnitude <= radialLimit * radialLimit;
                 _insideBlend = Mathf.MoveTowards(_insideBlend, inside ? 1f : 0f, Time.deltaTime * 2f);
 
                 _depthAvailable = (cam.depthTextureMode & DepthTextureMode.Depth) != 0;
             }
+        }
+
+        /// <summary>
+        /// 当地地表法线（世界坐标）。KSP 飞行场景的世界 y 轴是行星固定坐标极轴，
+        /// 与当地 up 在赤道附近接近垂直，绝不能当烟柱高度轴用。
+        /// </summary>
+        private static Vector3 ResolveUp(Vector3 worldPos)
+        {
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body != null)
+            {
+                Vector3d up = FlightGlobals.getUpAxis(body, (Vector3d)worldPos);
+                if (up.sqrMagnitude > 1e-8)
+                {
+                    Vector3 result = (Vector3)up;
+                    return result.normalized;
+                }
+            }
+
+            return Vector3.up;
         }
 
         private void OnDestroy()
@@ -414,6 +444,7 @@ namespace RescueSmoke
             _material.SetColor(AmbientColorProperty, ambientColor);
             _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha));
             _material.SetVector(BasePosProperty, new Vector4(_basePos.x, _basePos.y, _basePos.z, 0f));
+            _material.SetVector(UpProperty, new Vector4(_up.x, _up.y, _up.z, 0f));
             _material.SetVector(BoxSizeProperty, new Vector4(_boxSize.x, _boxSize.y, _boxSize.z, 0f));
             _material.SetVector(CenterProperty, new Vector4(_center.x, _center.y, _center.z, 0f));
             _material.SetFloat(StepsProperty, _steps);
