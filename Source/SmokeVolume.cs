@@ -23,6 +23,9 @@ namespace RescueSmoke
         /// <summary>跟随目标位置的一阶平滑时间常数（秒）。</summary>
         private const float FollowTimeConstant = 0.12f;
 
+        /// <summary>锚点与背包距离超过该值（米）时直接对齐，避免高速下落时平滑滞后。</summary>
+        private const float MaxFollowErrorMeters = 1.5f;
+
         /// <summary>风场采样间隔（秒）；采样结果由 WindSampler 静态缓存。</summary>
         private const float WindSampleSeconds = 0.5f;
 
@@ -396,7 +399,17 @@ namespace RescueSmoke
             }
 
             Vector3 raw = _follow.position - _follow.up * _footOffset;
-            if ((raw - _basePos).sqrMagnitude <= AnchorEpsilonSqr)
+            float errorSqr = (raw - _basePos).sqrMagnitude;
+            if (errorSqr > MaxFollowErrorMeters * MaxFollowErrorMeters)
+            {
+                // 高速移动（跳伞下落/被撞飞/快速载具）：0.12 s 平滑会滞后十几米，直接对齐。
+                _basePos = raw;
+                _up = ResolveUp(_basePos);
+                _boxDirty = true;
+                return;
+            }
+
+            if (errorSqr <= AnchorEpsilonSqr)
             {
                 // 已贴合：小绿人静止时不重复 Lerp / 写 Transform（材质噪声动画仍每帧更新）。
                 return;
