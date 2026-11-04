@@ -23,8 +23,8 @@ namespace RescueSmoke
         /// <summary>旧版生命周期字段（秒）；v3 不再驱动生命周期，保留解析以兼容旧 cfg。</summary>
         public float duration = 240f;
 
-        /// <summary>烟柱底部直径（米），默认 0.5。</summary>
-        public float bottomWidth = 0.5f;
+        /// <summary>烟柱底部直径（米），默认 0.35（细而浓的源点）。</summary>
+        public float bottomWidth = 0.35f;
 
         /// <summary>烟柱顶部直径（米），默认 9。</summary>
         public float topWidth = 9f;
@@ -36,8 +36,11 @@ namespace RescueSmoke
             set { topWidth = value; }
         }
 
-        /// <summary>烟柱高度（米），默认 22。</summary>
-        public float height = 22f;
+        /// <summary>烟柱高度（米），默认 30。</summary>
+        public float height = 30f;
+
+        /// <summary>风驱动顶部倾斜的上限（米），默认 15；0 表示不受风影响，钳到 0..30。</summary>
+        public float windLeanMax = 15f;
 
         /// <summary>关闭后淡出时长（秒），默认 15，钳到 3..60。</summary>
         public float fadeOut = 15f;
@@ -63,12 +66,14 @@ namespace RescueSmoke
         private const float MaxTopWidth = 40f;
         private const float MinHeight = 4f;
         private const float MaxHeight = 120f;
+        private const float MinWindLean = 0f;
+        private const float MaxWindLean = 30f;
         private const float MinFadeOut = 3f;
         private const float MaxFadeOut = 60f;
 
         /// <summary>
         /// 从配置键值对创建配置。缺失或非法的键保留默认值；
-        /// steps 钳到 8..128，maxSmokes 钳到 1..16。
+        /// steps 钳到 8..128，maxSmokes 钳到 1..16，windLeanMax 钳到 0..30。
         /// </summary>
         public static RescueSmokeConfig Load(IReadOnlyDictionary<string, string> values)
         {
@@ -171,6 +176,16 @@ namespace RescueSmoke
                 if (TryParseFloat(text, out height))
                 {
                     cfg.height = Clamp(height, MinHeight, MaxHeight);
+                }
+            }
+
+            // 0 是合法值（= 顶部不受风影响）；负值钳到 0，NaN/Infinity/非法文本保留默认 15。
+            if (TryGet(values, "windLeanMax", out text))
+            {
+                float windLeanMax;
+                if (TryParseFloat(text, out windLeanMax))
+                {
+                    cfg.windLeanMax = Clamp(windLeanMax, MinWindLean, MaxWindLean);
                 }
             }
 

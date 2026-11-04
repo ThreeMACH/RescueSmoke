@@ -11,17 +11,17 @@ namespace RescueSmoke
     /// </summary>
     public class ModuleRescueSmoke : PartModule
     {
-        /// <summary>烟柱底部直径（米），默认 0.5。</summary>
+        /// <summary>烟柱底部直径（米），默认 0.35。</summary>
         [KSPField]
-        public float bottomWidth = 0.5f;
+        public float bottomWidth = 0.35f;
 
         /// <summary>烟柱顶部直径（米）。</summary>
         [KSPField]
         public float topWidth = 9f;
 
-        /// <summary>烟柱高度（米）。</summary>
+        /// <summary>烟柱高度（米），默认 30；难度选项里的 height 会覆盖它。</summary>
         [KSPField]
-        public float height = 22f;
+        public float height = 30f;
 
         /// <summary>关闭后淡出时长（秒）。</summary>
         [KSPField]
@@ -396,6 +396,8 @@ namespace RescueSmoke
         /// <summary>
         /// 从 [KSPField] 构造配置对象。非法值保持 <see cref="RescueSmokeConfig"/> 的默认值；
         /// steps / maxSmokes 按设计文档钳制（8..128 / 1..16）。
+        /// 末尾叠加难度选项（高度 / 风力倾斜上限）；全局 cfg 存在时 StartSmoke 会再覆盖一次，
+        /// 并在覆盖后再应用难度选项，保证「难度选项 &gt; 全局 cfg &gt; patch 字段」。
         /// </summary>
         private RescueSmokeConfig BuildConfig()
         {
@@ -433,6 +435,9 @@ namespace RescueSmoke
 
             cfg.steps = Clamp(steps, MinSteps, MaxSteps);
             cfg.maxSmokes = Clamp(maxSmokes, MinMaxSmokes, MaxMaxSmokes);
+
+            // 难度选项优先于 patch / cfg；无游戏（主菜单）时保持上面解析出的值。
+            RescueSmokeParams.ApplyTo(cfg);
 
             return cfg;
         }

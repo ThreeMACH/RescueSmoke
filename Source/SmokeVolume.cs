@@ -27,12 +27,14 @@ namespace RescueSmoke
         /// <summary>顶部倾斜对风变化的平滑时间常数（秒）。</summary>
         private const float WindSmoothSeconds = 1.5f;
 
-        /// <summary>顶部最大倾斜偏移（米）：约 13°（高度 22 m）。</summary>
-        /// <summary>强风时的最大倾斜上限（米）：风暴/龙卷风时约 24°。</summary>
-        private const float MaxLeanMeters = 10f;
+        /// <summary>默认顶部倾斜上限（米）：无 cfg 时 15 m（30 m 高时约 27°）。</summary>
+        private const float DefaultWindLeanMax = 15f;
 
-        /// <summary>弱风时的最小倾斜上限（米）：平时约 13°。</summary>
-        private const float MinLeanMeters = 5f;
+        /// <summary>弱风时的最小倾斜（米）：微风也要看得出倾斜，但不夸张。</summary>
+        private const float MinLeanMeters = 3f;
+
+        /// <summary>倾斜上限的硬上界（米）：与难度选项/配置的 0..30 一致。</summary>
+        private const float MaxWindLeanMeters = 30f;
 
         /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
         private const float DefaultFadeOutSeconds = 15f;
@@ -115,9 +117,10 @@ namespace RescueSmoke
         private Vector3 _up = Vector3.up;
         private Vector3 _center;
         private Vector3 _boxSize;
-        private float _height = 22f;
-        private float _bottomRadius = 0.25f;
+        private float _height = 30f;
+        private float _bottomRadius = 0.175f;
         private float _topRadius = 4.5f;
+        private float _windLeanMax = DefaultWindLeanMax;
         private float _grow;
         private Vector3 _leanTarget;
         private Vector3 _leanWorld;
@@ -199,9 +202,14 @@ namespace RescueSmoke
             RescueSmokeConfig effective = cfg ?? new RescueSmokeConfig();
 
             float topWidth = Mathf.Clamp(Sanitize(effective.topWidth, 9f), 0.5f, 40f);
-            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.5f), 0.2f, topWidth);
-            float height = Mathf.Clamp(Sanitize(effective.height, 22f), 4f, 120f);
+            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.35f), 0.2f, topWidth);
+            float height = Mathf.Clamp(Sanitize(effective.height, 30f), 4f, 120f);
             float fadeOut = Mathf.Clamp(Sanitize(effective.fadeOut, DefaultFadeOutSeconds), 3f, 60f);
+            // 0 是合法值（= 不受风影响），所以用 SanitizeScale 而不是 Sanitize。
+            float windLeanMax = Mathf.Clamp(
+                SanitizeScale(effective.windLeanMax, DefaultWindLeanMax),
+                0f,
+                MaxWindLeanMeters);
 
             _baseColor = new Color(
                 SanitizeColor(effective.r, 1f),
@@ -221,9 +229,10 @@ namespace RescueSmoke
             _height = height;
             _bottomRadius = bottomWidth * 0.5f;
             _topRadius = topWidth * 0.5f;
+            _windLeanMax = windLeanMax;
 
-            // 盒宽固定：顶部直径 + 余量 + 两侧最大倾斜，给域扭曲/薄边/风斜留空间；不随年龄变宽。
-            float width = topWidth * 1.5f + 4f + MaxLeanMeters * 2f;
+            // 盒宽 = 顶部直径 + 余量 + 两侧最大倾斜；倾斜上限越大盒越宽（至少按旧版 10 m 预留）。
+            float width = topWidth * 1.5f + 4f + 2f * Mathf.Max(10f, _windLeanMax);
             _boxSize = new Vector3(width, height, width);
             _center = _basePos + _up * (height * 0.5f);
 
@@ -358,7 +367,8 @@ namespace RescueSmoke
 
         /// <summary>
         /// 每 0.5 s 采样一次风（KWP → VEFX → 默认轻风），平滑 1.5 s；
-        /// 去掉 up 分量后转换到 shader 的局部 right/fwd 基，限幅为顶部最大 5 m 倾斜。
+        /// 去掉 up 分量后转换到 shader 的局部 right/fwd 基，限幅为顶部最大 <see cref="_windLeanMax"/> 米
+        /// （默认 15 m，可由难度选项/配置改为 0..30）。
         /// 不累积位移：风只改变烟柱顶部相对根部的偏移。
         /// </summary>
         private void UpdateWindLean()
@@ -393,8 +403,11 @@ namespace RescueSmoke
             Vector3 right = Vector3.Cross(_up, helper).normalized;
             Vector3 fwd = Vector3.Cross(right, _up).normalized;
 
-            // 倾斜上限随风速增大：微风约 5 m（13°），风暴/龙卷风最多 10 m（约 24°）。
-            float leanCap = Mathf.Clamp(windXZ.magnitude * 0.45f, MinLeanMeters, MaxLeanMeters);
+            // 倾斜随风速增大：至少 3 m，上限由难度选项/配置控制（默认 15 m）。
+            // 用 Min(Max(...)) 而不是 Clamp：上限小于 3 m（含 0）时仍严格服从上限。
+            float leanCap = Mathf.Min(
+                Mathf.Max(windXZ.magnitude * 0.6f, MinLeanMeters),
+                _windLeanMax);
             WindMath.Lean2 lean = WindMath.ClampLean(
                 Vector3.Dot(windXZ, right),
                 Vector3.Dot(windXZ, fwd),

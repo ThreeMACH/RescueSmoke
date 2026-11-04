@@ -45,7 +45,7 @@ namespace RescueSmoke
         private static readonly string[] GlobalConfigKeys =
         {
             "color", "colorR", "colorG", "colorB",
-            "duration", "width", "topWidth", "bottomWidth", "height", "fadeOut",
+            "duration", "width", "topWidth", "bottomWidth", "height", "windLeanMax", "fadeOut",
             "steps", "maxSmokes", "windScale", "followPlayer"
         };
 
@@ -95,6 +95,7 @@ namespace RescueSmoke
                           " bottom=" + GlobalConfig.bottomWidth +
                           " top=" + GlobalConfig.topWidth +
                           " height=" + GlobalConfig.height +
+                          " windLeanMax=" + GlobalConfig.windLeanMax +
                           " fadeOut=" + GlobalConfig.fadeOut);
             }
             catch (Exception exception)
@@ -246,7 +247,8 @@ namespace RescueSmoke
         /// <summary>
         /// 在 <paramref name="part"/> 脚底生成一个跟随该 part 的烟源；超过
         /// <see cref="RescueSmokeConfig.maxSmokes"/> 时先销毁最旧的。
-        /// 全局配置存在时用它覆盖 <paramref name="cfg"/>。返回新烟源（失败时为 null）。
+        /// 全局配置存在时用它覆盖 <paramref name="cfg"/>，随后难度选项再覆盖两者的
+        /// height / windLeanMax。返回新烟源（失败时为 null）。
         /// </summary>
         public SmokeVolume StartSmoke(Part part, RescueSmokeConfig cfg)
         {
@@ -257,6 +259,11 @@ namespace RescueSmoke
             }
 
             RescueSmokeConfig effective = GlobalConfig ?? cfg ?? new RescueSmokeConfig();
+
+            // 难度选项优先级最高：无论用全局 cfg 还是 PartModule 字段，都在最终对象上再覆盖一次。
+            // 这里直接改 effective（全局 cfg 时即 GlobalConfig 本身）：每次 StartSmoke 都会重新按
+            // 当前存档的难度选项覆盖，所以不会把旧值带给下一个存档。
+            RescueSmokeParams.ApplyTo(effective);
 
             // 锚点优先取 KerbalEVA 的背包 Transform：烟从小绿人背包喷出（不是脚底）；
             // 拿不到时退回 part.transform + FootOffset（脚底）。
@@ -285,7 +292,8 @@ namespace RescueSmoke
 
             Debug.Log("[RescueSmoke] start smoke at " + pos +
                       " (anchor=" + anchor.name + ", bottom=" + effective.bottomWidth + "m top=" + effective.topWidth +
-                      "m height=" + effective.height + "m fadeOut=" + effective.fadeOut + "s)");
+                      "m height=" + effective.height + "m windLeanMax=" + effective.windLeanMax +
+                      "m fadeOut=" + effective.fadeOut + "s)");
             return volume;
         }
 
