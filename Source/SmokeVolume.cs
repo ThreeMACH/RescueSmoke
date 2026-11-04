@@ -47,8 +47,11 @@ namespace RescueSmoke
         /// <summary>
         /// 消光系数（1/m）。v7 实测：0.30 时离线积分 OD p99 只有 v5 的 1/3，看起来像一层薄雾；
         /// 0.45 既比 v5 的 0.55 低 18%，又能让团块核心保持实体感。
+        /// v12：形态层多了高频碎屑 + 边缘阈值侵蚀 + 顶部 0..55% 的距离衰减，整体 shape 比 v7
+        /// 薄约 30%，因此把基准消光从 0.45 提到 0.65，让源点仍然最浓、中段保留实体感，
+        /// 顶部依靠 shader 的 tailFade 自然变淡变透明（离线预览 OD p99 与 v7 基本持平）。
         /// </summary>
-        private const float DefaultDensity = 0.45f;
+        private const float DefaultDensity = 0.65f;
 
         /// <summary>软深度距离（米）。</summary>
         private const float SoftDistance = 3.0f;

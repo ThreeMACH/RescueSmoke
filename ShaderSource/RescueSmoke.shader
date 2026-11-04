@@ -6,7 +6,7 @@ Shader "RescueSmoke/Volume"
         _DeepColor ("Deep Color", Color) = (0.82, 0.287, 0, 1)
         _RimColor ("Rim Color", Color) = (1, 0.578, 0.35, 1)
         _AmbientColor ("Ambient Color", Color) = (0.55, 0.65, 0.82, 1)
-        _Density ("Density (1/m)", Float) = 0.45
+        _Density ("Density (1/m)", Float) = 0.65
         _BasePos ("Base Pos (world)", Vector) = (0,0,0,0)
         _Up ("Up (world)", Vector) = (0,1,0,0)
         _BoxSize ("Box Size (m)", Vector) = (24,28,24,0)
@@ -167,12 +167,14 @@ Shader "RescueSmoke/Volume"
                 return float2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
             }
 
-            // v7 density field: no hard radius / cone.
-            // sigma = vertical plume envelope x 3D noise clumps x cheap swirl displacement.
-            // _BottomRadius/_TopRadius only set the spread scale; the silhouette is
-            // broken up by the noise field and the displaced envelope, never cut by a
-            // fixed radius. Outputs normalized shape, height 0..1, horizontal offset
-            // from the leaned axis, and a high-frequency detail in -1..1 for lighting.
+            // v12 density field: torn, streaky signal smoke instead of round clouds.
+            // sigma = vertical plume envelope x 3D noise clumps x cheap swirl displacement,
+            // then eroded by a high-frequency crumb (nHigh) and an axis-stretched streak
+            // noise (nStretch); the silhouette is the ragged noise iso-surface, never a
+            // fixed radius. An extra along-axis jitter breaks horizontal banding, and the
+            // density fades from the source (opaque) to the tail (thin/transparent).
+            // Outputs normalized shape, height 0..1, horizontal offset from the leaned
+            // axis, and a high-frequency detail in -1..1 for lighting.
             float densityAt(float3 p, out float shapeOut, out float hOut, out float2 d2Out,
                             out float detailOut)
             {
@@ -207,13 +209,14 @@ Shader "RescueSmoke/Volume"
                 spread = max(spread * grow, 0.02);
 
                 // cheap swirl amplitude in meters (the noise vector is -0.5..0.5, so
-                // the actual offset range is about +-0.3 m at the root to +-2.2 m at
-                // the top). Grows with height so the root stays narrow and the top rolls.
-                float turb = (0.30 + 2.20 * h) * grow;
+                // the actual offset range is about +-0.45 m at the root to +-3.2 m at
+                // the top). v12: stronger than v7 (0.45 + 2.80h) so clumps shear and
+                // slide sideways instead of stacking into a round cumulus.
+                float turb = (0.45 + 2.80 * h) * grow;
 
                 // cheap early-out: conservative envelope that also subtracts the swirl
                 // and edge-erosion reach, so empty air never pays for the noise below.
-                float rnPre = max(length(d2) - turb * 1.5, 0.0) / spread - 0.45;
+                float rnPre = max(length(d2) - turb * 1.5, 0.0) / spread - 0.55;
                 rnPre = max(rnPre, 0.0);
                 float envPre = exp(-rnPre * rnPre * 1.5);
                 if (envPre * vert * grow < 0.002)
@@ -226,6 +229,12 @@ Shader "RescueSmoke/Volume"
                 // buoyancy + slow age evolution (no accumulated world displacement)
                 float3 tOff = float3(0.0, -_AgeSec * _FlowSpeed, 0.0) + _Seed;
 
+                // v12 vertical jitter: push the sample along the plume axis with a
+                // low-frequency noise. h was measured before this displacement, so the
+                // envelope cannot feed back into itself. Costs 1 noise3 call.
+                q += up * ((noise3(q * (_NoiseScale * 1.4) + 55.3) - 0.5)
+                           * 1.4 * (0.4 + 0.6 * h));
+
                 // cheap 3D swirl: three low-frequency noise3 calls build a vector
                 // field (no real curl, no extra derivatives); evolves as the smoke ages.
                 float3 nq = q * 0.30 + tOff;
@@ -237,32 +246,74 @@ Shader "RescueSmoke/Volume"
                 // displace the sample sideways instead of clipping it at a radius
                 float2 radial = d2 + nv.xy * (turb * 2.0);
 
-                // domain-warped fBm body + one mid-frequency crumb. Reusing nv as the
-                // warp keeps the budget at 9 noise3 calls per sample (fBm 5 + 1 + 3).
-                // 1.2x base frequency gives 3-4 m puffs instead of one smooth column.
+                // domain-warped fBm body + high-frequency crumb + anisotropic streaks.
+                // 11 noise3 calls per sample (vertical 1 + swirl 3 + fBm 5 + high 1 +
+                // streak 1); the 48-step loop is unchanged.
                 float3 warp = q + nv * _WarpMeters;
                 float n = fbm(warp * (_NoiseScale * 1.2) + tOff, (int)_Octaves);
-                float n2 = noise3(warp * (_NoiseScale * 2.8) + 31.7 + tOff);
 
-                // erode the envelope in noise space: the visible boundary is the
-                // density iso-surface, so ragged noise = ragged edge (no fixed radius).
+                // v12 crumb: 4.5x base frequency (~1 m cells) instead of 2.8x. It both
+                // erodes the boundary and modulates local density, so edges break into
+                // small shreds rather than one smooth billow.
+                float nHigh = noise3(warp * (_NoiseScale * 4.5) + 31.7 + tOff);
+
+                // v12 streaks: stretch the sample 1.8x along the axis before the noise
+                // lookup, so the noise cells become long vertical filaments (the "拉丝"
+                // look). Slow drift keeps the filaments alive as the smoke ages.
+                float3 qS = q;
+                qS += up * dot(qS, up) * 0.8;
+                float nStretch = noise3(qS * (_NoiseScale * 1.1) + 91.7 + tOff * 0.25);
+
+                // v12 erosion at three scales: body fBm, 1 m crumb and 4-8 m axial
+                // streak chew the iso-surface, so the silhouette is torn instead of a
+                // smooth rim. Deeper than v7 (0.32/0.26 -> 0.42/0.30/0.25).
                 float rn = length(radial) / spread
-                    + 0.32 * (n - 0.5) + 0.26 * (n2 - 0.5);
+                    + 0.42 * (n - 0.5)
+                    + 0.30 * (nHigh - 0.5)
+                    + 0.25 * (nStretch - 0.5);
                 rn = max(rn, 0.0);
-                float envelope = exp(-rn * rn * 1.5);
+                float envelopeRaw = exp(-rn * rn * 1.5);
 
-                // clumps: big puffs, more contrast near the dissolving top
-                float lo = 0.24 + 0.10 * smoothstep(0.55, 0.95, h);
-                float clump = n * 0.55 + n2 * 0.20 + (nv.x + 0.5) * 0.25;
-                float body = smoothstep(lo, 0.72, clump);
-                float shape = envelope * vert * pow(body, 1.05);
+                // v12 ragged edge: the density threshold itself wanders +-0.13 in noise
+                // space (0.26 swing, up from 0.18), and the transition is kept narrow so
+                // the boundary reads as ripped wisps rather than a soft dome. The base
+                // sits at 0.62 (v5 used 0.55) because the extra height fade below would
+                // otherwise eat too much of the body.
+                float edge = 0.62 + 0.26 * (nHigh - 0.5);
+                float envelope = envelopeRaw * (1.0 - smoothstep(edge, edge + 0.30, rn));
 
-                // +-8% density modulation only: smooth transitions, no hard banding
-                shape *= 0.92 + 0.16 * n2;
+                // clumps: big puffs, more contrast near the dissolving top. nHigh now
+                // carries 0.28 (1 m cells) and nStretch 0.14 (axial filaments).
+                float lo = 0.27 + 0.11 * smoothstep(0.45, 0.95, h);
+                float clump = n * 0.50 + nHigh * 0.28 + nStretch * 0.14
+                    + (nv.x + 0.5) * 0.08;
+                float billow = smoothstep(lo, lo + 0.36, clump);
 
-                // small solid root right at the canister (h < 0.10)
+                // internal curl: a cheap helical sin/cos band around the axis (no extra
+                // noise3) rolls the interior and leaves darker seams instead of one blob.
+                float ang = atan2(radial.y, radial.x);
+                float curlPhase = _Seed + _AgeSec * 0.55;
+                float curl = sin(ang * 2.0 - h * 5.0 + curlPhase)
+                    * cos(ang * 3.0 + h * 2.5 - curlPhase * 0.7);
+                billow *= lerp(0.86, 1.10,
+                               saturate(0.5 + 0.5 * curl) * (0.35 + 0.65 * h));
+
+                // pow(billow, 1.0): no extra softening, so the noise threshold stays crisp.
+                float shape = envelope * vert * billow;
+
+                // +-12% high-frequency modulation (v7: +-8%): even the dense core gets
+                // 1 m crumbs instead of reading as a flat orange block.
+                shape *= 0.82 + 0.24 * nHigh;
+
+                // v12 source-to-tail fade: the canister stays opaque, the tail thins out
+                // and turns transparent (alpha follows sigma, so no extra alpha term).
+                float tailFade = 1.0 - 0.55 * smoothstep(0.05, 0.95, h);
+                shape *= tailFade;
+
+                // small solid root right at the canister (h < 0.10); use the un-eroded
+                // envelope so the jet at the canister stays dense (source = most opaque).
                 float root = (1.0 - smoothstep(0.02, 0.10, h)) * 0.90;
-                shape = max(shape, envelope * vert * root);
+                shape = max(shape, envelopeRaw * vert * root);
 
                 // soft side fade only where density is already near zero; hides the
                 // box boundary without shaping the plume.
@@ -274,7 +325,7 @@ Shader "RescueSmoke/Volume"
 
                 shape = saturate(shape);
                 shapeOut = shape;
-                detailOut = n2 * 2.0 - 1.0;
+                detailOut = nHigh * 2.0 - 1.0;
 
                 // source is denser but still thin: <=1.8x at the canister
                 float sourceBoost = 1.0 + 0.80 * exp(-h * 10.0);
@@ -391,10 +442,17 @@ Shader "RescueSmoke/Volume"
 
                     // dispersing top and thin edges lean warm; per-clump facets vary slightly
                     albedo = lerp(albedo, _RimColor.rgb, saturate((1.0 - dense) * 0.22 + h * 0.08));
+
+                    // v12: the source keeps the saturated orange, the tail washes out
+                    // toward the pale rim tint (40% by the dissolving top).
+                    float tail = smoothstep(0.25, 1.0, h);
+                    albedo = lerp(albedo, _RimColor.rgb, 0.40 * tail);
                     albedo *= 0.94 + 0.12 * saturate(detail * 0.5 + 0.5);
 
-                    // slight warm self-emission keeps orange smoke readable in shade
-                    float3 emissive = _BaseColor.rgb * (0.10 + 0.08 * (1.0 - dense));
+                    // slight warm self-emission keeps orange smoke readable in shade;
+                    // it fades with height so the thin tail does not glow against the sky.
+                    float3 emissive = _BaseColor.rgb * (0.10 + 0.08 * (1.0 - dense))
+                        * (1.0 - 0.55 * tail);
                     float3 sampleCol = albedo * (shade(rd, h, d2, shape, detail) + emissive);
                     col += sampleCol * a * trans;
                     trans *= (1.0 - a);
