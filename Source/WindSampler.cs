@@ -27,6 +27,9 @@ namespace RescueSmoke
         /// <summary>是否已经扫过一遍程序集；扫描结果（含失败）会缓存。</summary>
         private static bool _scanned;
 
+        /// <summary>解析成功后的 VEFX 风场委托（缓存，避免每帧从字段重读 + 减少反射）；未接线时为 null。</summary>
+        private static Delegate _windDelegate;
+
         /// <summary>VEFX 的 <c>Sources.Wind</c> 静态字段；不可用时为 null。</summary>
         private static FieldInfo _windField;
 
@@ -46,11 +49,18 @@ namespace RescueSmoke
                     return DefaultWind;
                 }
 
-                Delegate breeze = _windField.GetValue(null) as Delegate;
+                // 委托只在首次非空时缓存；VEFX 可能晚于本 mod 接线，所以缓存为空时仍读字段。
+                Delegate breeze = _windDelegate;
                 if (breeze == null)
                 {
-                    // VEFX 在场但尚未接线（Sources.Wind 还没赋值）：退化为默认风。
-                    return DefaultWind;
+                    breeze = _windField.GetValue(null) as Delegate;
+                    if (breeze == null)
+                    {
+                        // VEFX 在场但尚未接线（Sources.Wind 还没赋值）：退化为默认风。
+                        return DefaultWind;
+                    }
+
+                    _windDelegate = breeze;
                 }
 
                 object result = breeze.DynamicInvoke(new object[]
