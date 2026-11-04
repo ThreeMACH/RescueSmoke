@@ -115,8 +115,14 @@ namespace RescueSmoke
         /// <summary>锚点与当前基准差小于该平方值（1 mm）时视为静止，跳过跟随计算。</summary>
         private const float AnchorEpsilonSqr = 1e-6f;
 
+        /// <summary>屏幕覆盖盒相对烟柱/相机的余量（米）。</summary>
+        private const float CoverMargin = 2f;
+
         /// <summary>盒体（Transform）是否需要重写；锚点静止时跳过，节省每帧写入。</summary>
         private bool _boxDirty = true;
+
+        /// <summary>当前屏幕覆盖盒的半径；-1 表示尚未计算。</summary>
+        private float _coverRadius = -1f;
 
         /// <summary>生长/生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
@@ -198,15 +204,18 @@ namespace RescueSmoke
 
             _insideBlend = 0f;
             _boxDirty = true;
+            _coverRadius = -1f;
             _seed = Random.Range(0f, 1000f);
             ResolveQuality(effective.steps, out _steps, out _octaves);
             _density = DefaultDensity;
             _soft = SoftDistance;
             _nearFade = NearFadeMeters;
 
+            // 初始先用一个盖住烟柱的大盒；第一帧 UpdateBox 会按相机距离再放大。
+            float initialCover = Mathf.Max(height * 0.5f, width * 0.5f) + CoverMargin;
             transform.position = _center;
             transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
-            transform.localScale = _boxSize;
+            transform.localScale = new Vector3(initialCover * 2f, initialCover * 2f, initialCover * 2f);
 
             MeshFilter filter = GetComponent<MeshFilter>();
             if (filter == null)
@@ -328,24 +337,38 @@ namespace RescueSmoke
                 60f);
         }
 
-        /// <summary>盒尺寸固定；锚点静止时只维护相机状态，不做 Transform 写入。</summary>
+        /// <summary>
+        /// 维护烟柱中心与屏幕覆盖盒。
+        /// mesh 的 Transform 是「覆盖盒」：放大到包住烟柱和相机，让 Cull Front 的内表面
+        /// 始终覆盖屏幕；shader 里的 <c>_BoxSize</c>/<c>_Center</c> 才是烟柱密度盒。
+        /// 覆盖盒若与烟柱同尺寸，相机进出盒体时可见背面范围突变，烟会被盒边切掉一块。
+        /// </summary>
         private void UpdateBox()
         {
-            if (_boxDirty)
+            bool moved = _boxDirty;
+            if (moved)
             {
-                // 盒体中心在 base + up*H/2，并绕世界 up 轴旋转，使局部 y 指向当地 up。
+                // 烟柱中心在 base + up*H/2，并绕世界 up 轴旋转，使局部 y 指向当地 up。
                 _center = _basePos + _up * (_height * 0.5f);
-
-                transform.position = _center;
-                transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
-                transform.localScale = _boxSize;
                 _boxDirty = false;
             }
 
             Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            Vector3 camPos = cam != null ? cam.transform.position : _center;
+
+            float radius = Mathf.Max(_height * 0.5f + CoverMargin, _boxSize.x * 0.5f + CoverMargin);
+            radius = Mathf.Max(radius, Vector3.Distance(camPos, _center) + CoverMargin);
+
+            if (moved || Mathf.Abs(radius - _coverRadius) > 0.05f)
+            {
+                _coverRadius = radius;
+                transform.position = _center;
+                transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
+                transform.localScale = new Vector3(radius * 2f, radius * 2f, radius * 2f);
+            }
+
             if (cam != null)
             {
-                Vector3 camPos = cam.transform.position;
                 Vector3 rel = camPos - _basePos;
                 float along = Vector3.Dot(rel, _up);
                 Vector3 radial = rel - _up * along;
