@@ -110,6 +110,12 @@ namespace RescueSmoke
         private bool _depthAvailable = true;
         private bool _evicted;
 
+        /// <summary>锚点与当前基准差小于该平方值（1 mm）时视为静止，跳过跟随计算。</summary>
+        private const float AnchorEpsilonSqr = 1e-6f;
+
+        /// <summary>盒体（Transform）是否需要重写；锚点静止时跳过，节省每帧写入。</summary>
+        private bool _boxDirty = true;
+
         /// <summary>生长/生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
         {
@@ -187,6 +193,7 @@ namespace RescueSmoke
             _following = follow != null;
 
             _insideBlend = 0f;
+            _boxDirty = true;
             _seed = Random.Range(0f, 1000f);
             ResolveQuality(effective.steps, out _steps, out _octaves);
             _density = DefaultDensity;
@@ -284,10 +291,17 @@ namespace RescueSmoke
             }
 
             Vector3 raw = _follow.position - _follow.up * _footOffset;
+            if ((raw - _basePos).sqrMagnitude <= AnchorEpsilonSqr)
+            {
+                // 已贴合：小绿人静止时不重复 Lerp / 写 Transform（材质噪声动画仍每帧更新）。
+                return;
+            }
+
             _basePos = Vector3.Lerp(
                 _basePos,
                 raw,
                 FollowSmoothing.BlendFactor(Time.deltaTime, FollowTimeConstant));
+            _boxDirty = true;
         }
 
         /// <summary>请求关闭：停止跟随，进入淡出计时，到点销毁。可重复调用。</summary>
@@ -307,14 +321,18 @@ namespace RescueSmoke
                 60f);
         }
 
-        /// <summary>盒尺寸固定；每帧只更新锚点、中心与相机深度状态。</summary>
+        /// <summary>盒尺寸固定；锚点静止时只维护相机状态，不做 Transform 写入。</summary>
         private void UpdateBox()
         {
-            _center = _basePos + Vector3.up * (_height * 0.5f);
+            if (_boxDirty)
+            {
+                _center = _basePos + Vector3.up * (_height * 0.5f);
 
-            transform.position = _center - Vector3.up * (_height * 0.5f);
-            transform.rotation = Quaternion.identity;
-            transform.localScale = _boxSize;
+                transform.position = _center - Vector3.up * (_height * 0.5f);
+                transform.rotation = Quaternion.identity;
+                transform.localScale = _boxSize;
+                _boxDirty = false;
+            }
 
             Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
             if (cam != null)

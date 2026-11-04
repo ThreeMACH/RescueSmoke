@@ -258,7 +258,12 @@ namespace RescueSmoke
 
             RescueSmokeConfig effective = GlobalConfig ?? cfg ?? new RescueSmokeConfig();
 
-            Vector3 pos = part.transform.position - part.transform.up * FootOffset;
+            // 锚点优先取 KerbalEVA 的背包 Transform：烟从小绿人背包喷出（不是脚底）；
+            // 拿不到时退回 part.transform + FootOffset（脚底）。
+            Transform anchor;
+            float anchorOffset;
+            ResolveAnchor(part, out anchor, out anchorOffset);
+            Vector3 pos = anchor.position - anchor.up * anchorOffset;
 
             PruneDestroyed();
             EnforceLimit(effective.maxSmokes);
@@ -275,13 +280,31 @@ namespace RescueSmoke
             renderer.receiveShadows = false;
 
             SmokeVolume volume = go.AddComponent<SmokeVolume>();
-            volume.Init(pos, effective, part.transform, FootOffset);
+            volume.Init(pos, effective, anchor, anchorOffset);
             _volumes.Add(volume);
 
             Debug.Log("[RescueSmoke] start smoke at " + pos +
-                      " (bottom=" + effective.bottomWidth + "m top=" + effective.topWidth +
+                      " (anchor=" + anchor.name + ", bottom=" + effective.bottomWidth + "m top=" + effective.topWidth +
                       "m height=" + effective.height + "m fadeOut=" + effective.fadeOut + "s)");
             return volume;
+        }
+
+        /// <summary>
+        /// 取烟源跟随锚点：优先 <see cref="KerbalEVA.BackpackTransform"/>（背包），
+        /// 拿不到时退回 part.transform 并用 <see cref="FootOffset"/> 落到脚底。
+        /// </summary>
+        private static void ResolveAnchor(Part part, out Transform anchor, out float footOffset)
+        {
+            KerbalEVA eva = part.FindModuleImplementing<KerbalEVA>();
+            if (eva != null && eva.BackpackTransform != null)
+            {
+                anchor = eva.BackpackTransform;
+                footOffset = 0f;
+                return;
+            }
+
+            anchor = part.transform;
+            footOffset = FootOffset;
         }
 
         /// <summary>
