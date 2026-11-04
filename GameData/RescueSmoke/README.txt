@@ -14,11 +14,15 @@ Rescue Smoke 0.2.0 — 橙色求救烟雾（v3 跟随式烟柱）
 - 需要 ModuleManager（本机已装；其它环境需自备）。
 
 配置
+- 优先级：GameData\RescueSmoke\PluginData\RescueSmoke.cfg（全局 cfg）存在且含 RESCUE_SMOKE
+  节点时，StartSmoke 一律使用全局 cfg，覆盖 PartModule 的 [KSPField]；只有全局 cfg
+  缺失或解析失败时，才回落到 Patches\RescueSmoke_EVA.cfg 里的 MM patch 字段。
 - GameData\RescueSmoke\PluginData\RescueSmoke.cfg：
   colorR/colorG/colorB（0..1）、bottomWidth/topWidth（底部/顶部直径，米）、
   height（米）、fadeOut（关闭淡出秒数 3..60）、
   steps（步进数：32/48/64 对应低/中/高）、maxSmokes（1..16）、followPlayer。
-- 也可直接改 Patches\RescueSmoke_EVA.cfg 里的 MM 字段（同名同义）。
+- Patches\RescueSmoke_EVA.cfg 里的 MM 字段（同名同义）只在没有全局 cfg 时生效。
+- 全局 cfg 仅在插件启动时读取一次：修改后需重启 KSP（下次进入场景）才生效。
 - 旧键 width 仍可作为 topWidth 的别名读取（同时存在时 topWidth 优先）。
 
 性能

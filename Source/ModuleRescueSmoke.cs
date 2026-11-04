@@ -1,3 +1,4 @@
+using System.Collections;
 using UnityEngine;
 
 namespace RescueSmoke
@@ -50,6 +51,7 @@ namespace RescueSmoke
 
         private SmokeVolume _volume;
         private float _nextCheckTime;
+        private bool _isDuplicate;
 
         /// <summary>模块加载：去重、按持久化状态尝试恢复、刷新按钮文字。</summary>
         public override void OnStart(StartState state)
@@ -58,8 +60,42 @@ namespace RescueSmoke
 
             // KSP 1.12 里 Squad 与 SquadExpansion/Serenity 各有一份同名 kerbalEVA 定义，
             // MM patch 会对两份都应用，EVA part 上可能出现多个本模块 → PAW 里出现多个同名按钮。
-            // 这里只保留一个，避免重复菜单项。
-            RemoveDuplicateModules();
+            // 索引最小者为 keeper；其余先标为 inert，等 Part.ModulesOnStart 遍历结束后再移除
+            // （遍历期间 RemoveModule 会 DestroyImmediate，导致后续模块的 OnStart 被跳过或越界）。
+            ModuleRescueSmoke keeper = FindKeeper();
+            if (keeper != null && keeper != this)
+            {
+                keeper.smokeActive |= smokeActive;
+                MakeInert();
+            }
+
+            if (_isDuplicate)
+            {
+                return;
+            }
+
+            if (keeper == this && part != null && part.Modules != null)
+            {
+                bool hasDuplicate = false;
+                for (int i = 0; i < part.Modules.Count; i++)
+                {
+                    ModuleRescueSmoke module = part.Modules[i] as ModuleRescueSmoke;
+                    if (module == null || module == this)
+                    {
+                        continue;
+                    }
+
+                    // 存档 MODULE 节点顺序与 part.Modules 一致，持久化的 smokeActive
+                    // 可能挂在任意一份副本上，这里统一 OR 合并给索引最小的 keeper。
+                    smokeActive |= module.smokeActive;
+                    hasDuplicate = true;
+                }
+
+                if (hasDuplicate)
+                {
+                    StartCoroutine(RemoveDuplicatesNextFrame());
+                }
+            }
 
             if (smokeActive)
             {
@@ -89,36 +125,75 @@ namespace RescueSmoke
             }
         }
 
-        /// <summary>移除 part 上重复的 <see cref="ModuleRescueSmoke"/>（保留第一个）。</summary>
-        private void RemoveDuplicateModules()
+        /// <summary>找 part 上索引最小的 <see cref="ModuleRescueSmoke"/>；它就是唯一保留的 keeper。</summary>
+        private ModuleRescueSmoke FindKeeper()
         {
             if (part == null || part.Modules == null)
             {
-                return;
+                return null;
             }
 
-            int seen = 0;
+            ModuleRescueSmoke keeper = null;
+            int keeperIndex = int.MaxValue;
+            for (int i = 0; i < part.Modules.Count; i++)
+            {
+                ModuleRescueSmoke module = part.Modules[i] as ModuleRescueSmoke;
+                if (module != null && i < keeperIndex)
+                {
+                    keeper = module;
+                    keeperIndex = i;
+                }
+            }
+
+            return keeper;
+        }
+
+        /// <summary>把重复模块标为 inert 并隐藏 PAW 开关，避免出现第二个同名按钮。</summary>
+        private void MakeInert()
+        {
+            _isDuplicate = true;
+
+            if (Events != null && Events.Contains("ToggleRescueSmoke"))
+            {
+                BaseEvent toggle = Events["ToggleRescueSmoke"];
+                if (toggle != null)
+                {
+                    toggle.guiActive = false;
+                    toggle.guiActiveUnfocused = false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 等一帧再移除重复模块：KSP 1.12 的 <c>Part.ModulesOnStart</c> 先缓存模块数再遍历，
+        /// 在遍历期间 <c>RemoveModule</c>（内部 DestroyImmediate）会破坏遍历。
+        /// </summary>
+        private IEnumerator RemoveDuplicatesNextFrame()
+        {
+            yield return null;
+
+            if (part == null || part.Modules == null)
+            {
+                yield break;
+            }
+
             for (int i = part.Modules.Count - 1; i >= 0; i--)
             {
-                PartModule module = part.Modules[i];
-                if (module == null || !(module is ModuleRescueSmoke))
+                ModuleRescueSmoke module = part.Modules[i] as ModuleRescueSmoke;
+                if (module == null || !module._isDuplicate)
                 {
                     continue;
                 }
 
-                seen++;
-                if (seen > 1)
-                {
-                    Debug.Log("[RescueSmoke] removing duplicate module on " +
-                              (part.partInfo != null ? part.partInfo.name : "?"));
-                    part.RemoveModule(module);
-                }
+                Debug.Log("[RescueSmoke] removing duplicate module on " +
+                          (part.partInfo != null ? part.partInfo.name : "?"));
+                part.RemoveModule(module);
             }
         }
 
         private void Update()
         {
-            if (!smokeActive)
+            if (_isDuplicate || !smokeActive)
             {
                 return;
             }
@@ -141,22 +216,14 @@ namespace RescueSmoke
                 return;
             }
 
-            // 场景清理/意外销毁后自动补建，保持「开启后持续」的语义。
+            // 被上限驱逐或场景清理：关闭状态，不再自动重建（恢复由 OnStart 的持久化路径负责），
+            // 否则 EnforceLimit 销毁最旧烟源后，这里每 0.5 s 又补建 → 8 个以上烟源互相踢、死循环。
             if (_volume == null)
             {
-                RescueSmokeAddon addon = RescueSmokeAddon.Instance;
-                if (addon == null)
-                {
-                    return;
-                }
-
-                _volume = addon.StartSmoke(part, BuildConfig());
-                if (_volume == null)
-                {
-                    smokeActive = false;
-                    RefreshEventName();
-                    RefreshPaw();
-                }
+                smokeActive = false;
+                RefreshEventName();
+                RefreshPaw();
+                ScreenMessages.PostScreenMessage("烟源数量已达上限，求救烟雾已关闭", 3f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 
