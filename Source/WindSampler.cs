@@ -121,7 +121,11 @@ namespace RescueSmoke
             string source;
             try
             {
-                if (TrySampleKeystone(worldPos, universalTime, out wind))
+                if (TrySampleWindUnifier(worldPos, out wind))
+                {
+                    source = "windunifier";
+                }
+                else if (TrySampleKeystone(worldPos, universalTime, out wind))
                 {
                     source = "keystone";
                 }
@@ -167,6 +171,64 @@ namespace RescueSmoke
             _cacheRealtime = Time.realtimeSinceStartup;
             _cacheWind = wind;
             return wind;
+        }
+
+        // ================= P0 WindUnifier =================
+
+        private const string WindUnifierTypeName = "WindUnifier.WindCore";
+        private const string WindUnifierMethodName = "UnifiedWind";
+        private static bool _wuScanned;
+        private static MethodInfo _wuUnifiedWind;
+        private static FieldInfo _wuActive;
+        private static bool _wuWarned;
+
+        /// <summary>
+        /// WindUnifier（本机统一风 mod）：<c>WindCore.UnifiedWind(CelestialBody, Part, Vector3)</c>。
+        /// 它内部 = NaturalWeather.Bridge.Wind + EVE 云增益 + 分层限幅；未安装/未激活时跳过。
+        /// <c>WindCore</c> 是 internal class，但方法 public static，反射可调。
+        /// 放在优先级最前：装了 WindUnifier 就统一用它产出的风；没装再逐级降级。
+        /// </summary>
+        private static bool TrySampleWindUnifier(Vector3 worldPos, out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (!_wuScanned)
+            {
+                _wuScanned = true;
+                Type type = FindType(WindUnifierTypeName);
+                if (type != null)
+                {
+                    _wuUnifiedWind = type.GetMethod(WindUnifierMethodName, BindingFlags.Public | BindingFlags.Static);
+                    _wuActive = type.GetField("Active", BindingFlags.Public | BindingFlags.Static);
+                }
+            }
+
+            if (_wuUnifiedWind == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (_wuActive != null && !(bool)_wuActive.GetValue(null))
+                {
+                    return false;
+                }
+
+                CelestialBody body = FlightGlobals.currentMainBody;
+                Part part = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.rootPart : null;
+                object result = _wuUnifiedWind.Invoke(null, new object[] { body, part, worldPos });
+                if (result is Vector3 value && value.sqrMagnitude > 1e-6f)
+                {
+                    wind = value;
+                    return true;
+                }
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _wuWarned, "windunifier", exception);
+            }
+
+            return false;
         }
 
         // ================= P0 Keystone =================
