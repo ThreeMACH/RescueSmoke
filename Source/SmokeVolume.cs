@@ -5,8 +5,8 @@ namespace RescueSmoke
 {
     /// <summary>
     /// 单个烟源（世界轴对齐体积盒 + raymarch 材质）。
-    /// v3：烟柱锚定在小绿人脚底并跟随移动；盒尺寸固定，开关只控制淡入/淡出；
-    /// 外观为「下窄上宽」的锥形烟柱，不再累积风偏移。
+    /// v4：烟柱锚定在小绿人脚底并跟随移动；风驱动顶部倾斜（不累积位移）；
+    /// 外观为「底部细而浓、快速膨胀成菜花团」的烟柱。
     /// 加载不到自定义 shader 时回退到内置半透明 shader（占位路径保持不变）。
     /// </summary>
     public class SmokeVolume : MonoBehaviour
@@ -19,6 +19,15 @@ namespace RescueSmoke
 
         /// <summary>跟随目标位置的一阶平滑时间常数（秒）。</summary>
         private const float FollowTimeConstant = 0.12f;
+
+        /// <summary>风场采样间隔（秒）；采样结果由 WindSampler 静态缓存。</summary>
+        private const float WindSampleSeconds = 0.5f;
+
+        /// <summary>顶部倾斜对风变化的平滑时间常数（秒）。</summary>
+        private const float WindSmoothSeconds = 1.5f;
+
+        /// <summary>顶部最大倾斜偏移（米）：约 13°（高度 22 m）。</summary>
+        private const float MaxLeanMeters = 5f;
 
         /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
         private const float DefaultFadeOutSeconds = 15f;
@@ -93,9 +102,15 @@ namespace RescueSmoke
         private Vector3 _center;
         private Vector3 _boxSize;
         private float _height = 22f;
-        private float _bottomRadius = 0.5f;
-        private float _topRadius = 5f;
+        private float _bottomRadius = 0.35f;
+        private float _topRadius = 4.5f;
         private float _grow;
+        private Vector3 _leanTarget;
+        private Vector3 _leanWorld;
+        private Vector2 _leanLocal;
+        private bool _windInitialized;
+        private bool _windLogged;
+        private float _nextWindSampleTime;
         private float _shutdownElapsed;
         private float _shutdownDuration = DefaultFadeOutSeconds;
         private bool _shuttingDown;
@@ -169,8 +184,8 @@ namespace RescueSmoke
         {
             RescueSmokeConfig effective = cfg ?? new RescueSmokeConfig();
 
-            float topWidth = Mathf.Clamp(Sanitize(effective.topWidth, 10f), 0.5f, 40f);
-            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 1f), 0.2f, topWidth);
+            float topWidth = Mathf.Clamp(Sanitize(effective.topWidth, 9f), 0.5f, 40f);
+            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.7f), 0.2f, topWidth);
             float height = Mathf.Clamp(Sanitize(effective.height, 22f), 4f, 120f);
             float fadeOut = Mathf.Clamp(Sanitize(effective.fadeOut, DefaultFadeOutSeconds), 3f, 60f);
 
@@ -193,8 +208,8 @@ namespace RescueSmoke
             _bottomRadius = bottomWidth * 0.5f;
             _topRadius = topWidth * 0.5f;
 
-            // 盒宽固定：顶部直径 + 余量，给域扭曲/薄边留空间；不随年龄变宽。
-            float width = topWidth * 1.5f + 4f;
+            // 盒宽固定：顶部直径 + 余量 + 两侧最大倾斜，给域扭曲/薄边/风斜留空间；不随年龄变宽。
+            float width = topWidth * 1.5f + 4f + MaxLeanMeters * 2f;
             _boxSize = new Vector3(width, height, width);
             _center = _basePos + _up * (height * 0.5f);
 
@@ -206,6 +221,12 @@ namespace RescueSmoke
             _boxDirty = true;
             _coverRadius = -1f;
             _seed = Random.Range(0f, 1000f);
+            _leanTarget = Vector3.zero;
+            _leanWorld = Vector3.zero;
+            _leanLocal = Vector2.zero;
+            _windInitialized = false;
+            _windLogged = false;
+            _nextWindSampleTime = 0f;
             ResolveQuality(effective.steps, out _steps, out _octaves);
             _density = DefaultDensity;
             _soft = SoftDistance;
@@ -273,6 +294,7 @@ namespace RescueSmoke
 
             _age += Time.deltaTime;
             UpdateFollow();
+            UpdateWindLean();
             _grow = Mathf.MoveTowards(_grow, 1f, Time.deltaTime / GrowSeconds);
 
             if (_shuttingDown)
@@ -318,6 +340,58 @@ namespace RescueSmoke
             // up 变化很慢，只在锚点实际移动时重算。
             _up = ResolveUp(_basePos);
             _boxDirty = true;
+        }
+
+        /// <summary>
+        /// 每 0.5 s 采样一次风（KWP → VEFX → 默认轻风），平滑 1.5 s；
+        /// 去掉 up 分量后转换到 shader 的局部 right/fwd 基，限幅为顶部最大 5 m 倾斜。
+        /// 不累积位移：风只改变烟柱顶部相对根部的偏移。
+        /// </summary>
+        private void UpdateWindLean()
+        {
+            if (Time.time >= _nextWindSampleTime)
+            {
+                _nextWindSampleTime = Time.time + WindSampleSeconds;
+                _leanTarget = WindSampler.Sample(_basePos, Planetarium.GetUniversalTime());
+                if (!_windInitialized)
+                {
+                    _leanWorld = _leanTarget;
+                    _windInitialized = true;
+                }
+            }
+
+            if (!_windInitialized)
+            {
+                _leanLocal = Vector2.zero;
+                return;
+            }
+
+            _leanWorld = Vector3.Lerp(
+                _leanWorld,
+                _leanTarget,
+                FollowSmoothing.BlendFactor(Time.deltaTime, WindSmoothSeconds));
+
+            // 只保留水平分量：垂直风不应把整根烟柱抬离地面。
+            Vector3 windXZ = _leanWorld - _up * Vector3.Dot(_leanWorld, _up);
+
+            // 与 shader 完全一致的局部水平基。
+            Vector3 helper = Mathf.Abs(_up.y) < 0.99f ? Vector3.up : Vector3.right;
+            Vector3 right = Vector3.Cross(_up, helper).normalized;
+            Vector3 fwd = Vector3.Cross(right, _up).normalized;
+
+            WindMath.Lean2 lean = WindMath.ClampLean(
+                Vector3.Dot(windXZ, right),
+                Vector3.Dot(windXZ, fwd),
+                MaxLeanMeters);
+
+            _leanLocal = new Vector2(lean.x, lean.y);
+
+            if (!_windLogged)
+            {
+                _windLogged = true;
+                Debug.Log("[RescueSmoke] wind local lean=" + _leanLocal +
+                          " worldXZ=" + windXZ.magnitude.ToString("F2") + " m/s");
+            }
         }
 
         /// <summary>请求关闭：停止跟随，进入淡出计时，到点销毁。可重复调用。</summary>
@@ -484,8 +558,8 @@ namespace RescueSmoke
             _material.SetFloat(BottomRadiusProperty, _bottomRadius);
             _material.SetFloat(TopRadiusProperty, _topRadius);
             _material.SetFloat(GrowProperty, Mathf.Clamp01(_grow));
-            // v3 不再倾斜/累积风：显式传零，保持 shader 接口稳定。
-            _material.SetVector(LeanProperty, Vector4.zero);
+            // 风驱动的顶部倾斜（局部 right/fwd，米）；不累积位移，_WindOffset 保持零。
+            _material.SetVector(LeanProperty, new Vector4(_leanLocal.x, _leanLocal.y, 0f, 0f));
             _material.SetVector(WindOffsetProperty, Vector4.zero);
             _material.SetVector(SunDirProperty, new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
             _material.SetColor(SunColorProperty, sunColor);

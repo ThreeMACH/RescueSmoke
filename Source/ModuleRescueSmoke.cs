@@ -13,11 +13,11 @@ namespace RescueSmoke
     {
         /// <summary>烟柱底部直径（米）。</summary>
         [KSPField]
-        public float bottomWidth = 1f;
+        public float bottomWidth = 0.7f;
 
         /// <summary>烟柱顶部直径（米）。</summary>
         [KSPField]
-        public float topWidth = 10f;
+        public float topWidth = 9f;
 
         /// <summary>烟柱高度（米）。</summary>
         [KSPField]

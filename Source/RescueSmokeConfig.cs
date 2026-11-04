@@ -23,11 +23,11 @@ namespace RescueSmoke
         /// <summary>旧版生命周期字段（秒）；v3 不再驱动生命周期，保留解析以兼容旧 cfg。</summary>
         public float duration = 240f;
 
-        /// <summary>烟柱底部直径（米），默认 1。</summary>
-        public float bottomWidth = 1f;
+        /// <summary>烟柱底部直径（米），默认 0.7。</summary>
+        public float bottomWidth = 0.7f;
 
-        /// <summary>烟柱顶部直径（米），默认 10。</summary>
-        public float topWidth = 10f;
+        /// <summary>烟柱顶部直径（米），默认 9。</summary>
+        public float topWidth = 9f;
 
         /// <summary>旧键 <c>width</c> 的兼容别名，读写都落到 <see cref="topWidth"/>。</summary>
         public float width

@@ -186,23 +186,25 @@ Shader "RescueSmoke/Volume"
                 float2 w = float2(noise3(q + 13.1), noise3(q + 71.7)) - 0.5;
                 float3 pw = p + float3(w.x, 0.0, w.y) * _WarpMeters;
 
-                // upward flow + gentle swirl; no accumulated wind offset in v3
+                // upward flow + gentle swirl; wind is a lean offset below (never accumulated)
                 float3 drift = float3(
                     sin(_AgeSec * 0.37) * 1.5,
                     -_AgeSec * _FlowSpeed,
                     cos(_AgeSec * 0.29) * 1.5) * _NoiseScale;
                 float n = fbm(pw * _NoiseScale + drift, (int)_Octaves);
 
-                // v3 column radius profile: narrow bottom, wide top (cone)
+                // v4 column radius profile: narrow bottom, faster expansion, broad cauliflower top
                 float rBottom = max(_BottomRadius, 0.05);
                 float rTop = max(_TopRadius, rBottom);
-                float radius = lerp(rBottom, rTop, pow(h, 0.75))
+                float radius = lerp(rBottom, rTop, pow(h, 0.65))
                     * (1.0 + 0.22 * (n - 0.5))
                     * saturate(_Grow);
+                radius *= 1.0 + 0.35 * smoothstep(0.72, 1.0, h);
 
                 float3 radialVec = rel - up * dot(rel, up);
                 float2 d2 = float2(dot(radialVec, right), dot(radialVec, fwd));
-                float r = length(radialVec);
+                d2 -= _Lean.xy * pow(h, 1.35);
+                float r = length(d2);
                 float rn = r / max(radius, 0.001);
 
                 float core = 1.0 - smoothstep(0.60, 1.02, rn);
@@ -211,7 +213,7 @@ Shader "RescueSmoke/Volume"
 
                 float vert = smoothstep(-0.01, 0.04, h) * (1.0 - smoothstep(0.50, 1.0, h));
 
-                float billow = smoothstep(0.28, 0.70, n);
+                float billow = smoothstep(0.24, 0.64, n);
                 float shape = radial * vert * lerp(1.0, billow, 0.65);
 
                 // only a thin ground-level haze; must not read as a wide skirt
@@ -228,7 +230,10 @@ Shader "RescueSmoke/Volume"
                 shapeOut = shape;
                 hOut = h;
                 d2Out = d2;
-                return shape * _Density;
+
+                // source is much denser than the column; shapeOut stays unboosted for lighting
+                float sourceBoost = 1.0 + 2.2 * exp(-h * 7.0);
+                return shape * _Density * sourceBoost;
             }
 
             float3 shade(float3 rd, float h, float2 d2, float shape)
