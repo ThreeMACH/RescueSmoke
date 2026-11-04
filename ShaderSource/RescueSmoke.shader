@@ -2,11 +2,11 @@ Shader "RescueSmoke/Volume"
 {
     Properties
     {
-        _BaseColor ("Base Color", Color) = (1, 0.416, 0, 1)
-        _DeepColor ("Deep Color", Color) = (0.72, 0.30, 0, 1)
-        _RimColor ("Rim Color", Color) = (1, 0.56, 0.25, 1)
+        _BaseColor ("Base Color", Color) = (1, 0.35, 0, 1)
+        _DeepColor ("Deep Color", Color) = (0.761, 0.255, 0.047, 1)
+        _RimColor ("Rim Color", Color) = (1, 0.69, 0.40, 1)
         _AmbientColor ("Ambient Color", Color) = (0.55, 0.65, 0.82, 1)
-        _Density ("Density (1/m)", Float) = 0.45
+        _Density ("Density (1/m)", Float) = 0.55
         _BasePos ("Base Pos (world)", Vector) = (0,0,0,0)
         _Up ("Up (world)", Vector) = (0,1,0,0)
         _BoxSize ("Box Size (m)", Vector) = (24,28,24,0)
@@ -29,8 +29,8 @@ Shader "RescueSmoke/Volume"
         _Grow ("Grow 0..1", Float) = 1
         _SunDir ("Sun Dir", Vector) = (0,1,0,0)
         _SunColor ("Sun Color", Color) = (1,1,1,1)
-        _SunIntensity ("Sun Intensity", Float) = 0.70
-        _Ambient ("Ambient", Float) = 0.35
+        _SunIntensity ("Sun Intensity", Float) = 0.85
+        _Ambient ("Ambient", Float) = 0.30
         _Daylight ("Daylight", Float) = 1
         _SelfShadow ("Self Shadow", Float) = 0.70
         _DepthAvailable ("Depth Available", Float) = 1
@@ -167,8 +167,10 @@ Shader "RescueSmoke/Volume"
                 return float2(max(max(tmin.x, tmin.y), tmin.z), min(min(tmax.x, tmax.y), tmax.z));
             }
 
-            // returns sigma (1/m); outputs normalized shape, height 0..1, horizontal offset from column axis
-            float densityAt(float3 p, out float shapeOut, out float hOut, out float2 d2Out)
+            // returns sigma (1/m); outputs normalized shape, height 0..1, horizontal offset
+            // from column axis, and a high-frequency detail in -1..1 used by lighting
+            float densityAt(float3 p, out float shapeOut, out float hOut, out float2 d2Out,
+                            out float detailOut)
             {
                 float3 base = _BasePos.xyz;
                 float3 up = normalize(_Up.xyz + 1e-6);
@@ -181,43 +183,34 @@ Shader "RescueSmoke/Volume"
                 float3 right = normalize(cross(up, helper));
                 float3 fwd = cross(right, up);
 
-                // low-frequency domain warping
-                float3 q = p * (_NoiseScale * 0.55) + _Seed;
-                float2 w = float2(noise3(q + 13.1), noise3(q + 71.7)) - 0.5;
-                float3 pw = p + float3(w.x, 0.0, w.y) * _WarpMeters;
-
-                // upward flow + gentle swirl; wind is a lean offset below (never accumulated)
-                float3 drift = float3(
-                    sin(_AgeSec * 0.37) * 1.5,
-                    -_AgeSec * _FlowSpeed,
-                    cos(_AgeSec * 0.29) * 1.5) * _NoiseScale;
-                float n = fbm(pw * _NoiseScale + drift, (int)_Octaves);
-
-                // v4 column radius profile: narrow bottom, faster expansion, broad cauliflower top
+                // v5 shape precheck: cheap column test before paying for 7 noise samples.
+                // A real signal plume is thin at the source, flares to 6-8 m within
+                // 2-4 m of height, then keeps that body radius and opens up at the top.
                 float rBottom = max(_BottomRadius, 0.05);
                 float rTop = max(_TopRadius, rBottom);
-                float radius = lerp(rBottom, rTop, pow(h, 0.65))
-                    * (1.0 + 0.22 * (n - 0.5))
-                    * saturate(_Grow);
-                radius *= 1.0 + 0.35 * smoothstep(0.72, 1.0, h);
+                // fast flare: 0.35 m at the source -> ~7 m wide by 3-4 m of height,
+                // then finish growing to the full top radius by ~40% height.
+                float flare = smoothstep(0.0, 0.16, h);
+                float bodyFill = smoothstep(0.16, 0.40, h);
+                float radius0 = lerp(rBottom, rTop * 0.80, flare);
+                radius0 = lerp(radius0, rTop, bodyFill) * saturate(_Grow);
+                radius0 *= 1.0 + 0.60 * smoothstep(0.70, 1.0, h);
 
                 float3 radialVec = rel - up * dot(rel, up);
                 float2 d2 = float2(dot(radialVec, right), dot(radialVec, fwd));
                 d2 -= _Lean.xy * pow(h, 1.35);
                 float r = length(d2);
-                float rn = r / max(radius, 0.001);
+                float rn0 = r / max(radius0, 0.001);
 
-                float core = 1.0 - smoothstep(0.60, 1.02, rn);
-                float halo = 0.30 * (1.0 - smoothstep(1.0, 1.45, rn));
-                float radial = max(core, halo);
+                float core0 = 1.0 - smoothstep(0.56, 1.02, rn0); // slightly wider than the noisy core
+                float halo0 = 0.24 * (1.0 - smoothstep(1.0, 1.38, rn0));
+                float radial0 = max(core0, halo0);
 
-                float vert = smoothstep(-0.01, 0.04, h) * (1.0 - smoothstep(0.50, 1.0, h));
-
-                float billow = smoothstep(0.24, 0.64, n);
-                float shape = radial * vert * lerp(1.0, billow, 0.65);
-
-                // only a thin ground-level haze; must not read as a wide skirt
-                shape += radial * 0.30 * exp(-h * 18.0) * smoothstep(-0.02, 0.02, h);
+                // bottom stays dense (real signal smoke is almost solid at the canister);
+                // top starts breaking up at 0.58 and is fully gone at 1.0.
+                float ground = smoothstep(-0.015, 0.03, h);
+                float top = 1.0 - smoothstep(0.58, 1.0, h);
+                float vert = ground * top;
 
                 // side fade in local box space (x/z only; do not fade the bottom)
                 float3 halfBox = _BoxSize.xyz * 0.5;
@@ -226,17 +219,72 @@ Shader "RescueSmoke/Volume"
                 float3 bd = (halfBox - abs(pL - centerL)) / max(halfBox, 0.001);
                 float sideFade = smoothstep(0.0, 0.10, min(bd.x, bd.z));
 
+                float pre = radial0 * vert * sideFade;
+                if (pre < 0.002)
+                {
+                    shapeOut = 0.0;
+                    hOut = h;
+                    d2Out = d2;
+                    detailOut = 0.0;
+                    return 0.0;
+                }
+
+                // low-frequency domain warping
+                float3 q = p * (_NoiseScale * 0.55) + _Seed;
+                float2 w = float2(noise3(q + 13.1), noise3(q + 71.7)) - 0.5;
+                float3 pw = p + float3(w.x, 0.0, w.y) * _WarpMeters;
+
+                // upward flow + gentle swirl; wind is a lean offset, never accumulated
+                float3 drift = float3(
+                    sin(_AgeSec * 0.37) * 1.5,
+                    -_AgeSec * _FlowSpeed,
+                    cos(_AgeSec * 0.29) * 1.5) * _NoiseScale;
+
+                // v5 multi-scale billows: one 5-octave fBm (4.5 m base -> 0.27 m detail),
+                // one very low frequency lobe (13 m) and one high frequency crumb (1.7 m).
+                // Only 2 extra noise3 calls per sample; no second fBm.
+                float n = fbm(pw * _NoiseScale + drift, (int)_Octaves);
+                float nLow = noise3(pw * (_NoiseScale * 0.35) + 7.3);
+                float nHigh = noise3(pw * (_NoiseScale * 2.6) + 31.7);
+
+                // lumpy silhouette: big lobes + mid-frequency cauliflower, then top flare
+                float radius = radius0
+                    * (1.0 + 0.16 * (n - 0.5) + 0.12 * (nLow - 0.5));
+                float rn = r / max(radius, 0.001);
+
+                // the radial threshold itself is pushed around by the fine noise, so the
+                // outline never reads as a smooth cone
+                float edge = 0.55 + 0.18 * (nHigh - 0.5);
+                float core = 1.0 - smoothstep(edge, edge + 0.42, rn);
+                float halo = 0.24 * (1.0 - smoothstep(1.0, 1.38, rn));
+                float radial = max(core, halo);
+
+                // cauliflower remap: distinct clumps with dark gaps, not an even fog
+                float clump = n * 0.55 + nLow * 0.30 + nHigh * 0.15;
+                float lo = 0.24 + 0.09 * smoothstep(0.55, 1.0, h); // top breaks up more
+                float billow = smoothstep(lo, 0.66, clump);
+                float shape = radial * vert * pow(billow, 1.35);
+
+                // h < 0.22 (about 4.8 m) is nearly solid, with just a little billow texture
+                float baseSolid = 1.0 - smoothstep(0.05, 0.22, h);
+                shape = max(shape, radial * vert * baseSolid * lerp(0.72, 1.0, billow));
+
+                // high-frequency density crumb also modulates the edge falloff
+                shape *= 1.0 + 0.35 * (nHigh - 0.5);
+                shape = saturate(shape);
+
                 shape *= sideFade;
                 shapeOut = shape;
                 hOut = h;
                 d2Out = d2;
+                detailOut = nHigh * 2.0 - 1.0;
 
                 // source is much denser than the column; shapeOut stays unboosted for lighting
                 float sourceBoost = 1.0 + 2.2 * exp(-h * 7.0);
                 return shape * _Density * sourceBoost;
             }
 
-            float3 shade(float3 rd, float h, float2 d2, float shape)
+            float3 shade(float3 rd, float h, float2 d2, float shape, float detail)
             {
                 float3 L = normalize(_SunDir.xyz);
                 float cosT = dot(rd, L);
@@ -244,17 +292,22 @@ Shader "RescueSmoke/Volume"
                 float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosT, 1e-3), 1.5);
                 float phase = lerp(1.0, hg, 0.60);
 
-                // pseudo normal: outward at the sides, slightly up
-                float3 N = normalize(float3(d2.x, 0.55 - 0.35 * h, d2.y) + 1e-4);
-                float ndl = saturate(dot(N, L));
+                // pseudo normal: outward at the sides, slightly up; clump detail tilts it
+                float3 N = normalize(float3(
+                    d2.x + detail * 0.35,
+                    0.55 - 0.35 * h + detail * 0.22,
+                    d2.y - detail * 0.35) + 1e-4);
+                float ndl = saturate(dot(N, L) + detail * 0.35);
 
-                // density self-shadowing
-                float sunVis = lerp(0.80, 1.0, ndl) * exp(-_SelfShadow * shape * 1.5);
-                float3 sun = _SunColor.rgb * _SunIntensity * phase * sunVis;
+                // stronger density self-shadowing: dense clump cores go deep red while
+                // sunlit faces keep the warm signal orange
+                float sunVis = lerp(0.48, 1.12, ndl) * exp(-_SelfShadow * shape * 2.6);
+                float edgeGlow = lerp(0.88, 1.10, saturate(1.0 - shape));
+                float3 sun = _SunColor.rgb * _SunIntensity * phase * sunVis * edgeGlow;
 
-                // cool sky ambient, darker near the ground
-                float sky = lerp(0.55, 1.0, smoothstep(0.0, 0.8, h));
-                float3 ambient = _AmbientColor.rgb * _Ambient * sky * lerp(0.75, 1.0, shape);
+                // cool sky ambient, darker near the ground and inside dense clumps
+                float sky = lerp(0.60, 1.0, smoothstep(0.0, 0.8, h));
+                float3 ambient = _AmbientColor.rgb * _Ambient * sky * lerp(0.66, 1.0, shape);
 
                 return ambient + sun;
             }
@@ -295,6 +348,12 @@ Shader "RescueSmoke/Volume"
                 float jitter = frac(sin(dot(i.world, float3(12.9898, 78.233, 37.719))) * 43758.5453);
                 t += dt * _Jitter * jitter;
 
+                float forward = max(dot(rd, camForward), 1e-3);
+
+                // whole volume sits behind opaque geometry: skip the raymarch entirely
+                if (_DepthAvailable > 0.5 && t * forward > sceneZ + _Soft)
+                    discard;
+
                 float3 col = 0.0;
                 float trans = 1.0;
 
@@ -304,7 +363,8 @@ Shader "RescueSmoke/Volume"
                     float shape;
                     float h;
                     float2 d2;
-                    float sigma = densityAt(p, shape, h, d2);
+                    float detail;
+                    float sigma = densityAt(p, shape, h, d2, detail);
 
                     if (shape < 0.002)
                     {
@@ -313,7 +373,6 @@ Shader "RescueSmoke/Volume"
                     }
 
                     // soft depth using eye depth, not ray distance
-                    float forward = max(dot(rd, camForward), 1e-3);
                     float sampleEye = t * forward;
                     if (_DepthAvailable > 0.5)
                     {
@@ -327,12 +386,16 @@ Shader "RescueSmoke/Volume"
 
                     float a = 1.0 - exp(-max(sigma, 0.0) * dt);
 
-                    float dense = smoothstep(0.10, 0.85, shape);
-                    float3 albedo = lerp(_RimColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.55, dense));
-                    albedo = lerp(albedo, _DeepColor.rgb, smoothstep(0.55, 1.0, dense));
-                    albedo = lerp(albedo, _RimColor.rgb, saturate((1.0 - dense) * 0.25 + h * 0.10));
+                    // v5 ramp: thin/sunlit edge #FFB066 -> body #FF5A00 -> deep core #C2410C
+                    float dense = smoothstep(0.10, 0.92, shape);
+                    float3 albedo = lerp(_RimColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.58, dense));
+                    albedo = lerp(albedo, _DeepColor.rgb, smoothstep(0.58, 1.0, dense));
 
-                    float3 sampleCol = albedo * shade(rd, h, d2, shape);
+                    // dispersing top and thin edges lean warm; per-clump facets vary slightly
+                    albedo = lerp(albedo, _RimColor.rgb, saturate((1.0 - dense) * 0.30 + h * 0.12));
+                    albedo *= 0.90 + 0.20 * saturate(detail * 0.5 + 0.5);
+
+                    float3 sampleCol = albedo * shade(rd, h, d2, shape, detail);
                     col += sampleCol * a * trans;
                     trans *= (1.0 - a);
 

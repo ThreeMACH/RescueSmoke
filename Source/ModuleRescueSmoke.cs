@@ -27,9 +27,9 @@ namespace RescueSmoke
         [KSPField]
         public float fadeOut = 15f;
 
-        /// <summary>颜色字符串 "r,g,b"（0..1），默认 #FF6600。</summary>
+        /// <summary>颜色字符串 "r,g,b"（0..1），默认 #FF5A00。</summary>
         [KSPField]
-        public string smokeColor = "1,0.42,0.05";
+        public string smokeColor = "1,0.35,0";
 
         /// <summary>光线步进数（8..128）。</summary>
         [KSPField]

@@ -11,14 +11,14 @@ namespace RescueSmoke
     /// </summary>
     public sealed class RescueSmokeConfig
     {
-        /// <summary>颜色 R 分量（0..1），默认 #FF6600。</summary>
+        /// <summary>颜色 R 分量（0..1），默认 #FF5A00。</summary>
         public float r = 1f;
 
         /// <summary>颜色 G 分量（0..1）。</summary>
-        public float g = 0.42f;
+        public float g = 0.35f;
 
         /// <summary>颜色 B 分量（0..1）。</summary>
-        public float b = 0.05f;
+        public float b = 0f;
 
         /// <summary>旧版生命周期字段（秒）；v3 不再驱动生命周期，保留解析以兼容旧 cfg。</summary>
         public float duration = 240f;

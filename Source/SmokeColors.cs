@@ -9,14 +9,14 @@ namespace RescueSmoke
     /// </summary>
     public static class SmokeColors
     {
-        /// <summary>默认求救烟颜色 #FF6600。</summary>
+        /// <summary>默认求救烟颜色 #FF5A00。</summary>
         private const float DefaultR = 1f;
-        private const float DefaultG = 0.42f;
-        private const float DefaultB = 0.05f;
+        private const float DefaultG = 0.35f;
+        private const float DefaultB = 0f;
 
         /// <summary>
         /// 解析 "r,g,b"。成功返回 true 并输出钳制到 0..1 的分量；
-        /// 失败返回 false，且 out 参数回落到默认 #FF6600。
+        /// 失败返回 false，且 out 参数回落到默认 #FF5A00。
         /// </summary>
         public static bool TryParse(string csv, out float r, out float g, out float b)
         {
