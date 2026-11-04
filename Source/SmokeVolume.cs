@@ -5,9 +5,8 @@ namespace RescueSmoke
 {
     /// <summary>
     /// 单个烟源（世界轴对齐体积盒 + raymarch 材质）。
-    /// 观感设计见 <c>.sdd\smoke-look-design.md</c>：
-    /// 盒底锚定在地面/水面、随年龄长高长宽、顶部随风倾；
-    /// shader 内用 fBm + 域扭曲生成菜花状密度场，着色用三段颜色 ramp。
+    /// v3：烟柱锚定在小绿人脚底并跟随移动；盒尺寸固定，开关只控制淡入/淡出；
+    /// 外观为「下窄上宽」的锥形烟柱，不再累积风偏移。
     /// 加载不到自定义 shader 时回退到内置半透明 shader（占位路径保持不变）。
     /// </summary>
     public class SmokeVolume : MonoBehaviour
@@ -15,21 +14,14 @@ namespace RescueSmoke
         /// <summary>点火后的淡入时长（秒）。</summary>
         private const float FadeInSeconds = 1.5f;
 
-        /// <summary>生命周期末尾的淡出时长（秒）。</summary>
-        private const float FadeOutSeconds = 20f;
+        /// <summary>启动时烟柱从 0 长到满尺寸所需时间（秒）。</summary>
+        private const float GrowSeconds = 2.5f;
 
-        /// <summary>烟柱长到成熟尺寸所需时间（秒）。</summary>
-        private const float MatureSeconds = 20f;
+        /// <summary>跟随目标位置的一阶平滑时间常数（秒）。</summary>
+        private const float FollowTimeConstant = 0.12f;
 
-        /// <summary>成熟时盒宽 / 源宽。</summary>
-        private const float MaxWidthScale = 3.0f;
-
-        /// <summary>成熟时盒高 / 源高。</summary>
-        private const float MaxHeightScale = 1.75f;
-
-        /// <summary>风倾速度（米/秒风速）与上限（米）。</summary>
-        private const float LeanPerSecond = 0.20f;
-        private const float LeanCap = 4.0f;
+        /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
+        private const float DefaultFadeOutSeconds = 15f;
 
         /// <summary>消光系数（1/m），设计 §8.1。</summary>
         private const float DefaultDensity = 0.45f;
@@ -75,6 +67,9 @@ namespace RescueSmoke
         private const string SeedProperty = "_Seed";
         private const string LeanProperty = "_Lean";
         private const string WindOffsetProperty = "_WindOffset";
+        private const string BottomRadiusProperty = "_BottomRadius";
+        private const string TopRadiusProperty = "_TopRadius";
+        private const string GrowProperty = "_Grow";
         private const string SunDirProperty = "_SunDir";
         private const string SunColorProperty = "_SunColor";
         private const string SunIntensityProperty = "_SunIntensity";
@@ -89,17 +84,22 @@ namespace RescueSmoke
         private MeshRenderer _renderer;
         private Material _material;
         private Color _baseColor = Color.white;
-        private float _duration = 240f;
         private float _age;
         private bool _initialized;
         private bool _isVolumeMaterial;
         private Vector3 _basePos;
         private Vector3 _center;
         private Vector3 _boxSize;
-        private Vector3 _lean;
-        private Vector3 _windOffset = Vector3.zero;
-        private float _initialWidth = 8f;
-        private float _initialHeight = 16f;
+        private float _height = 22f;
+        private float _bottomRadius = 0.5f;
+        private float _topRadius = 5f;
+        private float _grow;
+        private float _shutdownElapsed;
+        private float _shutdownDuration = DefaultFadeOutSeconds;
+        private bool _shuttingDown;
+        private Transform _follow;
+        private float _footOffset;
+        private bool _following;
         private int _steps = 48;
         private int _octaves = 5;
         private float _density = DefaultDensity;
@@ -107,13 +107,12 @@ namespace RescueSmoke
         private float _nearFade = NearFadeMeters;
         private float _insideBlend;
         private float _seed;
-        private float _windScale = 1f;
         private bool _depthAvailable = true;
 
-        /// <summary>生命周期进度 0..1（未初始化时为 0）。</summary>
+        /// <summary>生长/生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
         {
-            get { return _initialized && _duration > 0f ? Mathf.Clamp01(_age / _duration) : 0f; }
+            get { return _initialized ? Mathf.Clamp01(_grow) : 0f; }
         }
 
         /// <summary>当前盒尺寸（供调试/外部读取）。</summary>
@@ -122,41 +121,66 @@ namespace RescueSmoke
             get { return _boxSize; }
         }
 
+        /// <summary>是否仍在跟随目标（关闭后冻结原地）。</summary>
+        public bool IsFollowing
+        {
+            get { return _following; }
+        }
+
+        /// <summary>兼容旧调用的无跟随重载。</summary>
+        public void Init(Vector3 worldPos, RescueSmokeConfig cfg)
+        {
+            Init(worldPos, cfg, null, 0f);
+        }
+
         /// <summary>
-        /// 初始化烟源：记录源点、盒初始尺寸、材质与生命周期参数。
-        /// <paramref name="startAge"/> 用于「已经燃了一段时间」的烟源（本任务恒为 0）。
+        /// 初始化烟源：记录锚点、跟随目标、盒尺寸、材质与开关参数。
+        /// <paramref name="follow"/> 非空时每帧把锚点平滑移到其脚底；
+        /// <paramref name="footOffset"/> 是「目标位置 - up * footOffset」的脚底偏移（米）。
         /// </summary>
-        public void Init(Vector3 worldPos, RescueSmokeConfig cfg, float startAge = 0f)
+        public void Init(Vector3 worldPos, RescueSmokeConfig cfg, Transform follow, float footOffset)
         {
             RescueSmokeConfig effective = cfg ?? new RescueSmokeConfig();
 
-            float width = Sanitize(effective.width, 8f);
-            float height = Sanitize(effective.height, 16f);
-            _duration = Sanitize(effective.duration, 240f);
+            float topWidth = Mathf.Clamp(Sanitize(effective.topWidth, 10f), 0.5f, 40f);
+            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 1f), 0.2f, topWidth);
+            float height = Mathf.Clamp(Sanitize(effective.height, 22f), 4f, 120f);
+            float fadeOut = Mathf.Clamp(Sanitize(effective.fadeOut, DefaultFadeOutSeconds), 3f, 60f);
+
             _baseColor = new Color(
                 SanitizeColor(effective.r, 1f),
                 SanitizeColor(effective.g, 0.416f),
                 SanitizeColor(effective.b, 0f),
                 1f);
-            _age = Mathf.Clamp(float.IsNaN(startAge) ? 0f : startAge, 0f, _duration);
+            _age = 0f;
+            _grow = 0f;
+            _shuttingDown = false;
+            _shutdownElapsed = 0f;
+            _shutdownDuration = fadeOut;
             _initialized = true;
 
             _basePos = new Vector3(worldPos.x, worldPos.y, worldPos.z);
-            _initialWidth = width;
-            _initialHeight = height;
+            _height = height;
+            _bottomRadius = bottomWidth * 0.5f;
+            _topRadius = topWidth * 0.5f;
+
+            // 盒宽固定：顶部直径 + 余量，给域扭曲/薄边留空间；不随年龄变宽。
+            float width = topWidth * 1.5f + 4f;
             _boxSize = new Vector3(width, height, width);
             _center = _basePos + Vector3.up * (height * 0.5f);
-            _lean = Vector3.zero;
-            _windOffset = Vector3.zero;
+
+            _follow = follow;
+            _footOffset = SanitizeScale(footOffset, 0.9f);
+            _following = follow != null;
+
             _insideBlend = 0f;
             _seed = Random.Range(0f, 1000f);
             ResolveQuality(effective.steps, out _steps, out _octaves);
             _density = DefaultDensity;
             _soft = SoftDistance;
             _nearFade = NearFadeMeters;
-            _windScale = SanitizeScale(effective.windScale, 1f);
 
-            transform.position = _basePos;
+            transform.position = _center - Vector3.up * (height * 0.5f);
             transform.rotation = Quaternion.identity;
             transform.localScale = _boxSize;
 
@@ -203,7 +227,7 @@ namespace RescueSmoke
                 _renderer.sharedMaterial = _material;
             }
 
-            ApplyMaterialState(AlphaForAge());
+            ApplyMaterialState(CurrentIntensity());
         }
 
         private void Update()
@@ -214,41 +238,69 @@ namespace RescueSmoke
             }
 
             _age += Time.deltaTime;
-            if (_age >= _duration)
+            UpdateFollow();
+            _grow = Mathf.MoveTowards(_grow, 1f, Time.deltaTime / GrowSeconds);
+
+            if (_shuttingDown)
             {
-                Destroy(gameObject);
-                return;
+                _shutdownElapsed += Time.deltaTime;
+                if (_shutdownElapsed >= _shutdownDuration)
+                {
+                    Destroy(gameObject);
+                    return;
+                }
             }
 
             UpdateBox();
-            ApplyMaterialState(AlphaForAge());
+            ApplyMaterialState(CurrentIntensity());
         }
 
-        /// <summary>盒体随年龄长高长宽、顶部随风倾；盒底始终锚定在源点。</summary>
-        private void UpdateBox()
+        /// <summary>让锚点以 0.12 s 时间常数平滑追到目标脚底；目标丢失后冻结在原地。</summary>
+        private void UpdateFollow()
         {
-            float mature = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(_age / MatureSeconds));
-            float heightNow = Mathf.Lerp(_initialHeight, _initialHeight * MaxHeightScale, mature);
-            float widthNow = Mathf.Lerp(_initialWidth, _initialWidth * MaxWidthScale, mature);
-
-            double universalTime = Planetarium.GetUniversalTime();
-            Vector3 wind = WindSampler.Sample(_basePos, universalTime);
-            Vector3 windXZ = new Vector3(wind.x, 0f, wind.z);
-            float leanMeters = Mathf.Min(LeanPerSecond * _age * Mathf.Clamp01(windXZ.magnitude), LeanCap);
-            Vector3 targetLean = windXZ.sqrMagnitude > 1e-6f
-                ? windXZ.normalized * leanMeters
-                : Vector3.zero;
-            _lean = Vector3.Lerp(_lean, targetLean, 1f - Mathf.Exp(-Time.deltaTime * 2f));
-
-            if (_windScale > 0f)
+            if (!_following)
             {
-                _windOffset += windXZ * (_windScale * Time.deltaTime);
+                return;
             }
 
-            _boxSize = new Vector3(widthNow, heightNow, widthNow);
-            _center = _basePos + _lean * 0.5f + Vector3.up * (heightNow * 0.5f);
+            if (_follow == null)
+            {
+                // 目标被销毁（EVA 回收/场景卸载）：冻结当前锚点，让烟自然淡出。
+                _following = false;
+                return;
+            }
 
-            transform.position = _center - Vector3.up * (heightNow * 0.5f);
+            Vector3 raw = _follow.position - _follow.up * _footOffset;
+            _basePos = Vector3.Lerp(
+                _basePos,
+                raw,
+                FollowSmoothing.BlendFactor(Time.deltaTime, FollowTimeConstant));
+        }
+
+        /// <summary>请求关闭：停止跟随，进入淡出计时，到点销毁。可重复调用。</summary>
+        public void BeginShutdown()
+        {
+            if (_shuttingDown)
+            {
+                return;
+            }
+
+            _shuttingDown = true;
+            _following = false;
+            _shutdownElapsed = 0f;
+            _shutdownDuration = Mathf.Clamp(
+                _shutdownDuration > 0f ? _shutdownDuration : DefaultFadeOutSeconds,
+                3f,
+                60f);
+        }
+
+        /// <summary>盒尺寸固定；每帧只更新锚点、中心与相机深度状态。</summary>
+        private void UpdateBox()
+        {
+            _center = _basePos + Vector3.up * (_height * 0.5f);
+
+            transform.position = _center - Vector3.up * (_height * 0.5f);
+            transform.rotation = Quaternion.identity;
             transform.localScale = _boxSize;
 
             Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
@@ -274,6 +326,21 @@ namespace RescueSmoke
             }
         }
 
+        /// <summary>启动淡入 1.5 s × 关闭淡出（线性）。</summary>
+        private float CurrentIntensity()
+        {
+            float fadeIn = FadeInSeconds > 0f
+                ? Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(_age / FadeInSeconds))
+                : 1f;
+            float fadeOut = 1f;
+            if (_shuttingDown)
+            {
+                fadeOut = 1f - Mathf.Clamp01(_shutdownElapsed / Mathf.Max(_shutdownDuration, 0.001f));
+            }
+
+            return fadeIn * fadeOut;
+        }
+
         private void ApplyMaterialState(float alpha)
         {
             if (_isVolumeMaterial)
@@ -287,8 +354,8 @@ namespace RescueSmoke
         }
 
         /// <summary>
-        /// 把盒参数、年龄、风、光照与颜色 ramp 写给 raymarch 材质。
-        /// <paramref name="alpha"/> 用于生命周期淡入/淡出（乘进消光系数）。
+        /// 把盒参数、半径、生长、年龄、光照与颜色 ramp 写给 raymarch 材质。
+        /// <paramref name="alpha"/> 用于开关淡入/淡出（乘进消光系数）。
         /// </summary>
         private void ApplyVolumeProperties(float alpha)
         {
@@ -324,8 +391,12 @@ namespace RescueSmoke
             _material.SetFloat(AgeProperty, Age01);
             _material.SetFloat(AgeSecProperty, _age);
             _material.SetFloat(SeedProperty, _seed);
-            _material.SetVector(LeanProperty, new Vector4(_lean.x, _lean.y, _lean.z, 0f));
-            _material.SetVector(WindOffsetProperty, new Vector4(_windOffset.x, _windOffset.y, _windOffset.z, 0f));
+            _material.SetFloat(BottomRadiusProperty, _bottomRadius);
+            _material.SetFloat(TopRadiusProperty, _topRadius);
+            _material.SetFloat(GrowProperty, Mathf.Clamp01(_grow));
+            // v3 不再倾斜/累积风：显式传零，保持 shader 接口稳定。
+            _material.SetVector(LeanProperty, Vector4.zero);
+            _material.SetVector(WindOffsetProperty, Vector4.zero);
             _material.SetVector(SunDirProperty, new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
             _material.SetColor(SunColorProperty, sunColor);
             _material.SetFloat(SunIntensityProperty, sunIntensity);
@@ -374,17 +445,6 @@ namespace RescueSmoke
             sunIntensity = Mathf.Lerp(0.05f, 0.70f, daylight);
             ambient = Mathf.Lerp(0.12f, 0.35f, daylight);
             ambientColor = Color.Lerp(new Color(0.20f, 0.24f, 0.32f), new Color(0.55f, 0.65f, 0.82f), daylight);
-        }
-
-        /// <summary>当前时刻的 alpha：前 1.5 s 淡入，最后 20 s 淡出（短生命周期按比例缩短）。</summary>
-        private float AlphaForAge()
-        {
-            float fadeIn = Mathf.Min(FadeInSeconds, _duration * 0.25f);
-            float fadeOut = Mathf.Min(FadeOutSeconds, _duration * 0.5f);
-            float alphaIn = fadeIn > 0f ? Mathf.Clamp01(_age / fadeIn) : 1f;
-            float alphaOut = fadeOut > 0f ? Mathf.Clamp01((_duration - _age) / fadeOut) : 1f;
-
-            return Mathf.SmoothStep(0f, 1f, Mathf.Min(alphaIn, alphaOut));
         }
 
         private void ApplyAlpha(float alpha)
@@ -487,7 +547,7 @@ namespace RescueSmoke
             return value > 0f && !float.IsInfinity(value) ? value : fallback;
         }
 
-        /// <summary>0 是合法值（= 不受风影响），只拒绝负数/NaN/Infinity。</summary>
+        /// <summary>0 是合法值（= 偏移 0），只拒绝负数/NaN/Infinity。</summary>
         private static float SanitizeScale(float value, float fallback)
         {
             if (float.IsNaN(value) || float.IsInfinity(value) || value < 0f)

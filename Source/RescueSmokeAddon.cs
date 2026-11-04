@@ -45,8 +45,8 @@ namespace RescueSmoke
         private static readonly string[] GlobalConfigKeys =
         {
             "color", "colorR", "colorG", "colorB",
-            "duration", "width", "height", "steps", "maxSmokes",
-            "windScale", "followPlayer"
+            "duration", "width", "topWidth", "bottomWidth", "height", "fadeOut",
+            "steps", "maxSmokes", "windScale", "followPlayer"
         };
 
         private readonly List<SmokeVolume> _volumes = new List<SmokeVolume>();
@@ -92,7 +92,10 @@ namespace RescueSmoke
                 GlobalConfig = RescueSmokeConfig.Load(ToDictionary(node));
                 Debug.Log("[RescueSmoke] global config loaded: steps=" + GlobalConfig.steps +
                           " maxSmokes=" + GlobalConfig.maxSmokes +
-                          " windScale=" + GlobalConfig.windScale);
+                          " bottom=" + GlobalConfig.bottomWidth +
+                          " top=" + GlobalConfig.topWidth +
+                          " height=" + GlobalConfig.height +
+                          " fadeOut=" + GlobalConfig.fadeOut);
             }
             catch (Exception exception)
             {
@@ -241,26 +244,21 @@ namespace RescueSmoke
         }
 
         /// <summary>
-        /// 在 <paramref name="part"/> 脚底生成一个烟源；超过 <see cref="RescueSmokeConfig.maxSmokes"/>
-        /// 时先销毁最旧的。全局配置存在时用它覆盖 <paramref name="cfg"/>。返回前会记录 spawn 日志。
+        /// 在 <paramref name="part"/> 脚底生成一个跟随该 part 的烟源；超过
+        /// <see cref="RescueSmokeConfig.maxSmokes"/> 时先销毁最旧的。
+        /// 全局配置存在时用它覆盖 <paramref name="cfg"/>。返回新烟源（失败时为 null）。
         /// </summary>
-        public void Spawn(Part part, RescueSmokeConfig cfg)
+        public SmokeVolume StartSmoke(Part part, RescueSmokeConfig cfg)
         {
             if (part == null)
             {
-                Debug.LogWarning("[RescueSmoke] Spawn ignored: part is null");
-                return;
+                Debug.LogWarning("[RescueSmoke] StartSmoke ignored: part is null");
+                return null;
             }
 
             RescueSmokeConfig effective = GlobalConfig ?? cfg ?? new RescueSmokeConfig();
 
             Vector3 pos = part.transform.position - part.transform.up * FootOffset;
-
-            Vessel vessel = part.vessel;
-            if (vessel != null && vessel.Splashed && vessel.mainBody != null)
-            {
-                pos = LiftToSeaLevel(pos, vessel.mainBody);
-            }
 
             PruneDestroyed();
             EnforceLimit(effective.maxSmokes);
@@ -277,10 +275,28 @@ namespace RescueSmoke
             renderer.receiveShadows = false;
 
             SmokeVolume volume = go.AddComponent<SmokeVolume>();
-            volume.Init(pos, effective);
+            volume.Init(pos, effective, part.transform, FootOffset);
             _volumes.Add(volume);
 
-            Debug.Log("[RescueSmoke] spawn at " + pos);
+            Debug.Log("[RescueSmoke] start smoke at " + pos +
+                      " (bottom=" + effective.bottomWidth + "m top=" + effective.topWidth +
+                      "m height=" + effective.height + "m fadeOut=" + effective.fadeOut + "s)");
+            return volume;
+        }
+
+        /// <summary>
+        /// 关闭一个烟源：停止跟随并进入 <c>fadeOut</c> 秒淡出；不立即销毁。
+        /// 对象留在列表里直到自然销毁，随后由 <see cref="PruneDestroyed"/> 剔除。
+        /// </summary>
+        public void StopSmoke(SmokeVolume volume)
+        {
+            if (volume == null)
+            {
+                return;
+            }
+
+            volume.BeginShutdown();
+            Debug.Log("[RescueSmoke] stop smoke requested; fading out");
         }
 
         /// <summary>销毁全部现存烟源（场景切换/调试用）。</summary>
@@ -323,24 +339,6 @@ namespace RescueSmoke
                     _volumes.RemoveAt(i);
                 }
             }
-        }
-
-        /// <summary>
-        /// 溅落（水面）时把烟源从水下抬到海平面（altitude = 0）。
-        /// KSP 没有通用的「按世界点取水面高度」API，用 getAltitudeAtPos 判断，
-        /// 再沿天体径向移到 body.Radius（海平面）上。
-        /// </summary>
-        private static Vector3 LiftToSeaLevel(Vector3 pos, CelestialBody body)
-        {
-            double altitude = FlightGlobals.getAltitudeAtPos((Vector3d)pos, body);
-            if (altitude >= 0.0)
-            {
-                return pos;
-            }
-
-            Vector3d radial = ((Vector3d)pos - body.position).normalized;
-            Vector3d seaLevel = body.position + radial * body.Radius;
-            return (Vector3)seaLevel;
         }
     }
 }

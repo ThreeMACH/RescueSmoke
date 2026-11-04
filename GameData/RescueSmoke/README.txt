@@ -1,10 +1,12 @@
-Rescue Smoke 0.1.0 — 橙色求救烟雾
-==================================
+Rescue Smoke 0.2.0 — 橙色求救烟雾（v3 跟随式烟柱）
+====================================================
 
 功能
-- 出舱（EVA）后右键小绿人，在 PAW 菜单点「发射求救烟雾」。
-- 在脚下/水面生成橙色体积烟柱（真体积光线步进渲染），约 4 分钟后消散。
-- 可反复触发，同时最多 8 团；只在有大气的地方可用。
+- 出舱（EVA）后右键小绿人，在 PAW 菜单点「开启求救烟雾」。
+- 烟柱锚定在小绿人脚底，会一直跟着小绿人走；再点「关闭求救烟雾」停止跟随，
+  烟柱留在原地并在 fadeOut（默认 15 秒）内自然淡出。
+- 垂直向上的锥形烟柱（底部默认 1 m、顶部 10 m、高 22 m），不再被风推成横向长条。
+- 同一小绿人可反复开关；同时最多 8 团（全局上限）；只在有大气的地方可用。
 - 支持白天/夜晚光照：朝阳面亮、背阳面暗，夜里烟会变暗。
 
 安装
@@ -13,10 +15,11 @@ Rescue Smoke 0.1.0 — 橙色求救烟雾
 
 配置
 - GameData\RescueSmoke\PluginData\RescueSmoke.cfg：
-  colorR/colorG/colorB（0..1）、duration（秒）、width/height（米）、
-  steps（步进数：32/48/64 对应低/中/高）、maxSmokes（1..16）、
-  windScale（风影响倍率）、followPlayer（预留）。
+  colorR/colorG/colorB（0..1）、bottomWidth/topWidth（底部/顶部直径，米）、
+  height（米）、fadeOut（关闭淡出秒数 3..60）、
+  steps（步进数：32/48/64 对应低/中/高）、maxSmokes（1..16）、followPlayer。
 - 也可直接改 Patches\RescueSmoke_EVA.cfg 里的 MM 字段（同名同义）。
+- 旧键 width 仍可作为 topWidth 的别名读取（同时存在时 topWidth 优先）。
 
 性能
 - 单团占屏 1/4 时 GPU 帧时间增量目标 ≤ 2 ms；8 团同屏 ≤ 6 ms。
@@ -28,3 +31,4 @@ Rescue Smoke 0.1.0 — 橙色求救烟雾
 已知限制
 - 体积渲染依赖本 mod 自带的 shader bundle；加载失败时回退为简单半透明盒。
 - 未做 FloatingOrigin 重锚的极端长距离场景（飞离 10 km 以上再回来）可能有位置漂移。
+- 小绿人被回收/场景切换时烟柱会在原地淡出，不会跨场景跟随。

@@ -20,14 +20,27 @@ namespace RescueSmoke
         /// <summary>颜色 B 分量（0..1）。</summary>
         public float b = 0.05f;
 
-        /// <summary>单个烟团的生命周期（秒）。</summary>
+        /// <summary>旧版生命周期字段（秒）；v3 不再驱动生命周期，保留解析以兼容旧 cfg。</summary>
         public float duration = 240f;
 
-        /// <summary>体积盒宽度（米）。</summary>
-        public float width = 8f;
+        /// <summary>烟柱底部直径（米），默认 1。</summary>
+        public float bottomWidth = 1f;
 
-        /// <summary>体积盒高度（米）。</summary>
-        public float height = 16f;
+        /// <summary>烟柱顶部直径（米），默认 10。</summary>
+        public float topWidth = 10f;
+
+        /// <summary>旧键 <c>width</c> 的兼容别名，读写都落到 <see cref="topWidth"/>。</summary>
+        public float width
+        {
+            get { return topWidth; }
+            set { topWidth = value; }
+        }
+
+        /// <summary>烟柱高度（米），默认 22。</summary>
+        public float height = 22f;
+
+        /// <summary>关闭后淡出时长（秒），默认 15，钳到 3..60。</summary>
+        public float fadeOut = 15f;
 
         /// <summary>光线步进数（低 32 / 中 48 / 高 64，允许 8..128）。</summary>
         public int steps = 48;
@@ -45,6 +58,13 @@ namespace RescueSmoke
         private const int MaxSteps = 128;
         private const int MinMaxSmokes = 1;
         private const int MaxMaxSmokes = 16;
+        private const float MinBottomWidth = 0.2f;
+        private const float MinTopWidth = 0.5f;
+        private const float MaxTopWidth = 40f;
+        private const float MinHeight = 4f;
+        private const float MaxHeight = 120f;
+        private const float MinFadeOut = 3f;
+        private const float MaxFadeOut = 60f;
 
         /// <summary>
         /// 从配置键值对创建配置。缺失或非法的键保留默认值；
@@ -110,21 +130,56 @@ namespace RescueSmoke
                 }
             }
 
+            // v3：topWidth 是主键；旧键 width 作为别名先读，再由 topWidth 覆盖。
+            float topWidth = cfg.topWidth;
             if (TryGet(values, "width", out text))
             {
-                float width;
-                if (TryParseFloat(text, out width) && width > 0f)
+                float legacyWidth;
+                if (TryParseFloat(text, out legacyWidth) && legacyWidth > 0f)
                 {
-                    cfg.width = width;
+                    topWidth = legacyWidth;
                 }
             }
+
+            if (TryGet(values, "topWidth", out text))
+            {
+                float parsedTopWidth;
+                if (TryParseFloat(text, out parsedTopWidth))
+                {
+                    topWidth = parsedTopWidth;
+                }
+            }
+
+            cfg.topWidth = Clamp(topWidth, MinTopWidth, MaxTopWidth);
+
+            float bottomWidth = cfg.bottomWidth;
+            if (TryGet(values, "bottomWidth", out text))
+            {
+                float parsedBottomWidth;
+                if (TryParseFloat(text, out parsedBottomWidth))
+                {
+                    bottomWidth = parsedBottomWidth;
+                }
+            }
+
+            // 底部直径不能超过顶部直径：上界用最终 topWidth。
+            cfg.bottomWidth = Clamp(bottomWidth, MinBottomWidth, cfg.topWidth);
 
             if (TryGet(values, "height", out text))
             {
                 float height;
-                if (TryParseFloat(text, out height) && height > 0f)
+                if (TryParseFloat(text, out height))
                 {
-                    cfg.height = height;
+                    cfg.height = Clamp(height, MinHeight, MaxHeight);
+                }
+            }
+
+            if (TryGet(values, "fadeOut", out text))
+            {
+                float fadeOut;
+                if (TryParseFloat(text, out fadeOut))
+                {
+                    cfg.fadeOut = Clamp(fadeOut, MinFadeOut, MaxFadeOut);
                 }
             }
 
@@ -218,6 +273,21 @@ namespace RescueSmoke
             if (value > 1f)
             {
                 return 1f;
+            }
+
+            return value;
+        }
+
+        private static float Clamp(float value, float min, float max)
+        {
+            if (value < min)
+            {
+                return min;
+            }
+
+            if (value > max)
+            {
+                return max;
             }
 
             return value;
