@@ -26,6 +26,17 @@ namespace RescueSmoke
         private const string StepsProperty = "_Steps";
         private const string SoftProperty = "_Soft";
         private const string AgeProperty = "_Age";
+        private const string WindOffsetProperty = "_WindOffset";
+        private const string SunDirProperty = "_SunDir";
+        private const string SunColorProperty = "_SunColor";
+        private const string AmbientProperty = "_Ambient";
+
+        /// <summary>烟柱上升的渐近高度（米）与时间常数（秒）：25 s 内升到约 16 m，之后缓慢趋近 25 m。</summary>
+        private const float RiseCapMeters = 25f;
+        private const float RiseTauSeconds = 25f;
+
+        /// <summary>白天环境光强度（夜间由 <see cref="ResolveSun"/> 压暗）。</summary>
+        private const float AmbientLight = 0.35f;
 
         /// <summary>体积 shader 的固定密度（Task 4 先不加噪声，Task 5 再扩展）。</summary>
         private const float DefaultDensity = 0.9f;
@@ -44,8 +55,10 @@ namespace RescueSmoke
         private bool _isVolumeMaterial;
         private Vector3 _center;
         private Vector3 _boxSize;
+        private Vector3 _windOffset = Vector3.zero;
         private int _steps = 48;
         private float _density = DefaultDensity;
+        private float _baseY;
 
         /// <summary>生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
@@ -72,12 +85,14 @@ namespace RescueSmoke
             _age = Mathf.Clamp(float.IsNaN(startAge) ? 0f : startAge, 0f, _duration);
             _initialized = true;
 
-            _center = worldPos;
+            _center = new Vector3(worldPos.x, worldPos.y + height * 0.5f, worldPos.z);
+            _baseY = _center.y;
             _boxSize = new Vector3(width, height, width);
             _steps = Mathf.Max(1, effective.steps);
             _density = DefaultDensity;
+            _windOffset = Vector3.zero;
 
-            transform.position = worldPos;
+            transform.position = new Vector3(_center.x, _center.y - height * 0.5f, _center.z);
             transform.rotation = Quaternion.identity;
             transform.localScale = _boxSize;
 
@@ -140,6 +155,10 @@ namespace RescueSmoke
                 return;
             }
 
+            // 烟柱上升：渐近式（前 25 s 升到约 16 m，之后缓慢趋近 25 m），不会无限升高。
+            float rise = RiseCapMeters * (1f - Mathf.Exp(-_age / RiseTauSeconds));
+            _center.y = _baseY + rise;
+
             ApplyMaterialState(AlphaForAge());
         }
 
@@ -183,6 +202,47 @@ namespace RescueSmoke
             _material.SetFloat(StepsProperty, _steps);
             _material.SetFloat(SoftProperty, SoftDistance);
             _material.SetFloat(AgeProperty, Age01);
+            _material.SetVector(WindOffsetProperty, new Vector4(_windOffset.x, _windOffset.y, _windOffset.z, 0f));
+
+            Vector3 sunDir;
+            Color sunColor;
+            float ambient;
+            ResolveSun(out sunDir, out sunColor, out ambient);
+            _material.SetVector(SunDirProperty, new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
+            _material.SetColor(SunColorProperty, sunColor);
+            _material.SetFloat(AmbientProperty, ambient);
+        }
+
+        /// <summary>
+        /// 求太阳方向与光照强度：方向 = 太阳世界位置 - 烟盒中心；
+        /// 夜间（太阳在地平线下）把太阳色与环境光压暗，避免夜里烟发亮。
+        /// </summary>
+        private void ResolveSun(out Vector3 sunDir, out Color sunColor, out float ambient)
+        {
+            sunDir = Vector3.up;
+            sunColor = Color.white;
+            ambient = AmbientLight;
+
+            Planetarium planetarium = Planetarium.fetch;
+            if (planetarium == null || planetarium.Sun == null)
+            {
+                return;
+            }
+
+            Vector3 toSun = planetarium.Sun.transform.position - _center;
+            if (toSun.sqrMagnitude > 1e-4f)
+            {
+                sunDir = toSun.normalized;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            Vector3 up = body != null
+                ? (_center - body.transform.position).normalized
+                : Vector3.up;
+            float daylight = Mathf.Clamp01(Vector3.Dot(sunDir, up) * 2f);
+
+            sunColor = Color.Lerp(new Color(0.05f, 0.05f, 0.08f), Color.white, daylight);
+            ambient = Mathf.Lerp(0.12f, AmbientLight, daylight);
         }
 
         /// <summary>当前时刻的 alpha：前 1.5 s 淡入，最后 20 s 淡出（短生命周期按比例缩短）。</summary>
