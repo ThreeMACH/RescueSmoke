@@ -8,7 +8,12 @@ Rescue Smoke 0.2.0 — 橙色求救烟雾（v4 风斜烟柱）
 - 再点「关闭求救烟雾」停止跟随，烟柱留在原地并在 fadeOut（默认 15 秒）内自然淡出。
 - 底部细而浓、快速膨胀成菜花团的橙色烟柱（底部默认 0.7 m、顶部 9 m、高 22 m）。
   风只让烟柱顶部倾斜（最大 5 m，约 13°），不累积横向位移。
-  风源优先级：KWP（KerbalWeatherProject）气候学风 → VEFX → 默认轻风。
+  风源优先级（软依赖，取第一个非零、不叠加）：
+  1) WindUnifier（统一风，推荐一起装）→ 2) Keystone/NaturalWeather → 3) FAR 风槽
+  → 4) KWP 气候（climate_api，Kerbin）→ 5) NaturalWeather Bridge → 6) Nature's Fury 龙卷风
+  → 7) VEFX Sources.Wind → 8) 默认轻风 (0.4, 0, 0.25) m/s。
+  装了任意一个就有真实风；都没装也能正常用（只是倾斜不明显）。
+  风速上限 80 m/s，但烟柱顶部倾斜位移最多 5 m（约 13°）。
   「垂直方向」指当地地表法线（由 FlightGlobals.getUpAxis 求得），不是 KSP 飞行场景的世界 y 轴。
 - 同一小绿人可反复开关；同时最多 8 团（全局上限）；只在有大气的地方可用。
 - 支持白天/夜晚光照：朝阳面亮、背阳面暗，夜里烟会变暗。
