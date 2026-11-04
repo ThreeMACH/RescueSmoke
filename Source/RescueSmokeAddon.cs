@@ -183,10 +183,40 @@ namespace RescueSmoke
             Debug.LogWarning("[RescueSmoke] volume shader unavailable; placeholder material in use");
         }
 
-        /// <summary>每帧剔除已被销毁（生命周期结束/场景卸载）的烟源引用。</summary>
+        /// <summary>每帧剔除已被销毁（生命周期结束/场景卸载）的烟源引用，并确保主相机有深度纹理。</summary>
         private void Update()
         {
             PruneDestroyed();
+            EnsureCameraDepth();
+        }
+
+        /// <summary>
+        /// 飞行场景里确保主相机有深度纹理（体积烟软深度依赖 <c>_CameraDepthTexture</c>）。
+        /// 只在缺失时设置一次；相机重建（IVA/场景切换）后会自动补上。
+        /// </summary>
+        private void EnsureCameraDepth()
+        {
+            if (HighLogic.LoadedScene != GameScenes.FLIGHT)
+            {
+                return;
+            }
+
+            FlightCamera flightCamera = FlightCamera.fetch;
+            if (flightCamera == null)
+            {
+                return;
+            }
+
+            Camera cam = flightCamera.mainCamera;
+            if (cam == null)
+            {
+                return;
+            }
+
+            if ((cam.depthTextureMode & DepthTextureMode.Depth) == 0)
+            {
+                cam.depthTextureMode |= DepthTextureMode.Depth;
+            }
         }
 
         /// <summary>场景切换：清空旧场景残留的烟源（GameObject 自己也会被场景卸载销毁，这里只是保险）。</summary>
