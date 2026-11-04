@@ -47,6 +47,9 @@ namespace RescueSmoke
         private const string NfBridgeTypeName = "OceanWaves.TornadoBridge";
         private const string NfBridgeLegacyTypeName = "TornadoBridge";
         private const string NfWeatherTypeName = "KSPTornadoWeather";
+
+        /// <summary>NF 龙卷风系统的根对象名（世界位置 ≈ 主涡中心）。</summary>
+        private const string NfVortexRootName = "Nature's Fury - storm";
         private const string VefxSourcesTypeName = "VolumetricExplosions.Sources";
         private const string VefxWindFieldName = "Wind";
         private const string BreezeWindFieldName = "wind";
@@ -77,6 +80,9 @@ namespace RescueSmoke
         private static MethodInfo _nfActive;
         private static FieldInfo _nfWindNow;
         private static PropertyInfo _nfDirWorld;
+        private static FieldInfo _nfVortexProx;
+        private static GameObject _nfVortexRoot;
+        private static float _nfVortexRootAt;
 
         // P5 VEFX
         private static FieldInfo _vefxWindField;
@@ -165,7 +171,7 @@ namespace RescueSmoke
             try
             {
                 Vector3 nfWind;
-                if (TrySampleNaturesFury(out nfWind) && nfWind.sqrMagnitude > wind.sqrMagnitude)
+                if (TrySampleNaturesFury(worldPos, out nfWind) && nfWind.sqrMagnitude > wind.sqrMagnitude)
                 {
                     wind = nfWind;
                     source = "nf";
@@ -521,7 +527,7 @@ namespace RescueSmoke
         /// × <c>TornadoBridge.DirWorld</c>（环境风水平方向）合成世界风。
         /// 注意这是**飞行器处**的风；且只作兜底，绝不与 Keystone/NW 叠加。
         /// </summary>
-        private static bool TrySampleNaturesFury(out Vector3 wind)
+        private static bool TrySampleNaturesFury(Vector3 worldPos, out Vector3 wind)
         {
             wind = Vector3.zero;
             if (_nfActive == null || _nfWindNow == null || _nfDirWorld == null)
@@ -558,8 +564,20 @@ namespace RescueSmoke
 
                 float now = (float)nowObject;
                 Vector3 dir = (Vector3)dirObject;
-                if (!WindMath.IsFiniteWind(now, 0.0, 0.0) || now <= 0.01f ||
-                    dir.sqrMagnitude < 0.1f)
+                if (!WindMath.IsFiniteWind(now, 0.0, 0.0) || now <= 0.01f)
+                {
+                    return false;
+                }
+
+                // 有涡旋时（VortexProx > 0.05）改用「绕涡切向 + 朝涡心吸入」的合成方向；
+                // NF 的 WindDirWorld 只是环境风方向（不含涡旋），直接用它会让烟朝错误方向飘。
+                if (TryGetVortexWind(worldPos, body, now, out wind))
+                {
+                    return WindMath.IsFiniteWind(wind.x, wind.y, wind.z) &&
+                           !WindMath.IsZeroWind(wind.x, wind.y, wind.z, WindMath.ZeroWindEpsilon);
+                }
+
+                if (dir.sqrMagnitude < 0.1f)
                 {
                     return false;
                 }
@@ -579,6 +597,75 @@ namespace RescueSmoke
                 WarnOnce(ref _nfWarned, "Nature's Fury", exception);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 龙卷风涡旋风：NF 的根对象名固定为 "Nature's Fury - storm"（世界位置 ≈ 主涡中心）。
+        /// 方向 = 绕涡切向（0.75）+ 朝涡心径向吸入（0.55）；强度 = WindNow × clamp(VortexProx×1.5)。
+        /// 拿不到根对象/距离太远时返回 false，退回环境风。
+        /// </summary>
+        private static bool TryGetVortexWind(Vector3 worldPos, CelestialBody body, float windNow, out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (_nfVortexProx == null)
+            {
+                return false;
+            }
+
+            float prox;
+            try
+            {
+                prox = (float)_nfVortexProx.GetValue(null);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (prox < 0.05f)
+            {
+                return false;
+            }
+
+            if (_nfVortexRoot == null && Time.realtimeSinceStartup >= _nfVortexRootAt)
+            {
+                _nfVortexRootAt = Time.realtimeSinceStartup + 2f;
+                _nfVortexRoot = GameObject.Find(NfVortexRootName);
+            }
+
+            if (_nfVortexRoot == null)
+            {
+                return false;
+            }
+
+            Vector3 bodyPos = (Vector3)body.position;
+            Vector3 up = (worldPos - bodyPos).normalized;
+            Vector3 center = _nfVortexRoot.transform.position;
+            Vector3 toVortex = center - worldPos;
+            toVortex -= up * Vector3.Dot(toVortex, up);
+            float horizontal = toVortex.magnitude;
+            if (horizontal < 1f || horizontal > 8000f)
+            {
+                return false;
+            }
+
+            Vector3 radialIn = -(toVortex / horizontal);
+            Vector3 tangent = Vector3.Cross(up, radialIn);
+            if (tangent.sqrMagnitude < 1e-4f)
+            {
+                return false;
+            }
+
+            tangent = tangent.normalized;
+            Vector3 direction = (tangent * 0.75f + radialIn * 0.55f).normalized;
+            float strength = Mathf.Clamp(windNow * Mathf.Clamp01(prox * 1.5f), 0f, 90f);
+            if (strength < 0.5f)
+            {
+                return false;
+            }
+
+            wind = direction * strength;
+            return true;
         }
 
         // ================= P5 VEFX =================
@@ -810,6 +897,7 @@ namespace RescueSmoke
                 {
                     _nfWindNow = weather.GetField("WindNow", flags);
                     _nfFresh = weather.GetProperty("Fresh", flags);
+                    _nfVortexProx = weather.GetField("VortexProx", flags);
                 }
             }
             catch (Exception exception)

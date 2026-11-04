@@ -638,7 +638,10 @@ namespace RescueSmoke
             _material.SetColor(DeepColorProperty, deepColor);
             _material.SetColor(RimColorProperty, rimColor);
             _material.SetColor(AmbientColorProperty, ambientColor);
-            _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha));
+            // v10：风越大烟越散——6 m/s 开始扩散，30 m/s 达到最大：密度降低、顶部扩散半径放大。
+            float windSpeed = _leanWorld.magnitude;
+            float windSpread = Mathf.Clamp01((windSpeed - 6f) / 24f);
+            _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha) * (1f - 0.30f * windSpread));
             _material.SetVector(BasePosProperty, new Vector4(_basePos.x, _basePos.y, _basePos.z, 0f));
             // v8：_Up 传倾斜后的烟柱轴，整根烟柱绕底部锚点倾斜；shader 的局部基/高度轴随之旋转。
             _material.SetVector(UpProperty, new Vector4(_leanAxis.x, _leanAxis.y, _leanAxis.z, 0f));
@@ -656,7 +659,7 @@ namespace RescueSmoke
             _material.SetFloat(AgeSecProperty, _age);
             _material.SetFloat(SeedProperty, _seed);
             _material.SetFloat(BottomRadiusProperty, _bottomRadius);
-            _material.SetFloat(TopRadiusProperty, _topRadius);
+            _material.SetFloat(TopRadiusProperty, _topRadius * (1f + 0.90f * windSpread));
             _material.SetFloat(GrowProperty, Mathf.Clamp01(_grow));
             // v8：倾斜已由 _Up（烟柱轴）承担，_Lean 的弯曲偏移不再需要，固定传零。
             _material.SetVector(LeanProperty, Vector4.zero);
