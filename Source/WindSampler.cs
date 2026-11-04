@@ -190,16 +190,18 @@ namespace RescueSmoke
 
         private const string WindUnifierTypeName = "WindUnifier.WindCore";
         private const string WindUnifierMethodName = "UnifiedWind";
+        private const string WindUnifierVisualMethodName = "VisualWind";
         private static bool _wuScanned;
         private static MethodInfo _wuUnifiedWind;
+        private static MethodInfo _wuVisualWind;
         private static FieldInfo _wuActive;
         private static bool _wuWarned;
 
         /// <summary>
-        /// WindUnifier（本机统一风 mod）：<c>WindCore.UnifiedWind(CelestialBody, Part, Vector3)</c>。
-        /// 它内部 = NaturalWeather.Bridge.Wind + EVE 云增益 + 分层限幅；未安装/未激活时跳过。
+        /// WindUnifier（本机统一风 mod）：优先 <c>WindCore.VisualWind(CelestialBody, Part, Vector3)</c>
+        /// （气动统一风与 Nature's Fury 局地风取模长更大者，0.3.1+ 才有），
+        /// 旧版没有 VisualWind 时退回 <c>UnifiedWind</c>。未安装/未激活时跳过。
         /// <c>WindCore</c> 是 internal class，但方法 public static，反射可调。
-        /// 放在优先级最前：装了 WindUnifier 就统一用它产出的风；没装再逐级降级。
         /// </summary>
         private static bool TrySampleWindUnifier(Vector3 worldPos, out Vector3 wind)
         {
@@ -211,11 +213,13 @@ namespace RescueSmoke
                 if (type != null)
                 {
                     _wuUnifiedWind = type.GetMethod(WindUnifierMethodName, BindingFlags.Public | BindingFlags.Static);
+                    _wuVisualWind = type.GetMethod(WindUnifierVisualMethodName, BindingFlags.Public | BindingFlags.Static);
                     _wuActive = type.GetField("Active", BindingFlags.Public | BindingFlags.Static);
                 }
             }
 
-            if (_wuUnifiedWind == null)
+            MethodInfo method = _wuVisualWind ?? _wuUnifiedWind;
+            if (method == null)
             {
                 return false;
             }
@@ -229,7 +233,7 @@ namespace RescueSmoke
 
                 CelestialBody body = FlightGlobals.currentMainBody;
                 Part part = FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.rootPart : null;
-                object result = _wuUnifiedWind.Invoke(null, new object[] { body, part, worldPos });
+                object result = method.Invoke(null, new object[] { body, part, worldPos });
                 if (result is Vector3 value && value.sqrMagnitude > 1e-6f)
                 {
                     wind = value;
