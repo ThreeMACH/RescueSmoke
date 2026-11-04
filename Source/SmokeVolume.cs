@@ -133,6 +133,7 @@ namespace RescueSmoke
         private float _grow;
         private Vector3 _leanTarget;
         private Vector3 _leanWorld;
+        private float _windSpread;
         private bool _windInitialized;
         private bool _windLogged;
         private float _nextWindSampleTime;
@@ -456,6 +457,15 @@ namespace RescueSmoke
             // 只保留水平分量：垂直风不应把整根烟柱抬离地面。
             Vector3 windXZ = _leanWorld - _up * Vector3.Dot(_leanWorld, _up);
             float speed = windXZ.magnitude;
+
+            // v11：风越大越散——6 m/s 起、60 m/s 满：密度最多 -60%，顶部扩散半径最多 +180%。
+            // 同时把密度盒 x/z 加宽，避免扩散半径超出盒宽被裁出直边（“烟外面套了一层”）。
+            float spread = Mathf.Clamp01((speed - 6f) / 54f);
+            if (Mathf.Abs(spread - _windSpread) > 0.002f)
+            {
+                _windSpread = spread;
+                UpdateDensityBoxWidth();
+            }
             float targetDeg = Mathf.Clamp(
                 speed * WindMath.DegreesPerMeterPerSecond, 0f, _windLeanDegMax);
             Vector3 horizDir = speed > 1e-3f ? windXZ / speed : Vector3.zero;
@@ -486,6 +496,20 @@ namespace RescueSmoke
                 _windLogged = true;
                 Debug.Log("[RescueSmoke] wind lean=" + targetDeg.ToString("F1") +
                           "° axis=" + _leanAxis + " speed=" + speed.ToString("F2") + " m/s");
+            }
+        }
+
+        /// <summary>
+        /// 按当前风速扩散量重算密度盒 x/z：加宽到能容纳放大后的顶部扩散半径，避免噪声被盒边裁出直边。
+        /// </summary>
+        private void UpdateDensityBoxWidth()
+        {
+            float effectiveTopRadius = _topRadius * (1f + 1.8f * _windSpread);
+            float width = Mathf.Max(_topWidth * 1.5f + 4f, effectiveTopRadius * 2f + 6f);
+            if (Mathf.Abs(width - _boxSize.x) > 0.05f)
+            {
+                _boxSize = new Vector3(width, _boxSize.y, width);
+                _boxDirty = true;
             }
         }
 
@@ -638,10 +662,8 @@ namespace RescueSmoke
             _material.SetColor(DeepColorProperty, deepColor);
             _material.SetColor(RimColorProperty, rimColor);
             _material.SetColor(AmbientColorProperty, ambientColor);
-            // v10：风越大烟越散——6 m/s 开始扩散，30 m/s 达到最大：密度降低、顶部扩散半径放大。
-            float windSpeed = _leanWorld.magnitude;
-            float windSpread = Mathf.Clamp01((windSpeed - 6f) / 24f);
-            _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha) * (1f - 0.30f * windSpread));
+            // v11：风越大烟越散——6 m/s 起、60 m/s 满：密度最多 -60%，顶部扩散半径最多 +180%。
+            _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha) * (1f - 0.60f * _windSpread));
             _material.SetVector(BasePosProperty, new Vector4(_basePos.x, _basePos.y, _basePos.z, 0f));
             // v8：_Up 传倾斜后的烟柱轴，整根烟柱绕底部锚点倾斜；shader 的局部基/高度轴随之旋转。
             _material.SetVector(UpProperty, new Vector4(_leanAxis.x, _leanAxis.y, _leanAxis.z, 0f));
@@ -659,7 +681,7 @@ namespace RescueSmoke
             _material.SetFloat(AgeSecProperty, _age);
             _material.SetFloat(SeedProperty, _seed);
             _material.SetFloat(BottomRadiusProperty, _bottomRadius);
-            _material.SetFloat(TopRadiusProperty, _topRadius * (1f + 0.90f * windSpread));
+            _material.SetFloat(TopRadiusProperty, _topRadius * (1f + 1.8f * _windSpread));
             _material.SetFloat(GrowProperty, Mathf.Clamp01(_grow));
             // v8：倾斜已由 _Up（烟柱轴）承担，_Lean 的弯曲偏移不再需要，固定传零。
             _material.SetVector(LeanProperty, Vector4.zero);
