@@ -119,68 +119,66 @@ namespace RescueSmoke
         {
             wind = Vector3.zero;
 
-            if (!ResolveKwp())
-            {
-                return false;
-            }
-
-            CelestialBody body = FlightGlobals.currentMainBody;
-            if (body == null)
-            {
-                return false;
-            }
-
-            double lat;
-            double lon;
-            double alt;
-            body.GetLatLonAlt(new Vector3d(worldPos.x, worldPos.y, worldPos.z), out lat, out lon, out alt);
-            if (!IsFinite(lat) || !IsFinite(lon) || !IsFinite(alt))
-            {
-                return false;
-            }
-
-            double u;
-            double v;
-            double w;
             try
             {
+                if (!ResolveKwp())
+                {
+                    return false;
+                }
+
+                CelestialBody body = FlightGlobals.currentMainBody;
+                if (body == null)
+                {
+                    return false;
+                }
+
+                double lat;
+                double lon;
+                double alt;
+                body.GetLatLonAlt(new Vector3d(worldPos.x, worldPos.y, worldPos.z), out lat, out lon, out alt);
+                if (!IsFinite(lat) || !IsFinite(lon) || !IsFinite(alt))
+                {
+                    return false;
+                }
+
                 object[] args = _kwpFourArgs
                     ? new object[] { lat, lon, alt, universalTime }
                     : new object[] { alt, universalTime };
-                u = (double)_kwpU.Invoke(null, args);
-                v = (double)_kwpV.Invoke(null, args);
-                w = (double)_kwpW.Invoke(null, args);
+                double u = (double)_kwpU.Invoke(null, args);
+                double v = (double)_kwpV.Invoke(null, args);
+                double w = (double)_kwpW.Invoke(null, args);
+
+                if (!IsFinite(u) || !IsFinite(v) || !IsFinite(w) ||
+                    WindMath.IsZeroWind(u, v, w, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
+                Vector3d up = body.GetSurfaceNVector(lat, lon).normalized;
+                Vector3d basePos = body.GetWorldSurfacePosition(lat, lon, 0.0);
+                Vector3d east = (body.GetWorldSurfacePosition(lat, lon + 1e-4, 0.0) - basePos).normalized;
+                Vector3d north = (body.GetWorldSurfacePosition(lat + 1e-4, lon, 0.0) - basePos).normalized;
+
+                if (!IsUsableBasis(up) || !IsUsableBasis(east) || !IsUsableBasis(north))
+                {
+                    return false;
+                }
+
+                WindMath.Vec3 world = WindMath.EnuToWorld(
+                    u, v, w,
+                    new WindMath.Vec3(east.x, east.y, east.z),
+                    new WindMath.Vec3(north.x, north.y, north.z),
+                    new WindMath.Vec3(up.x, up.y, up.z));
+
+                wind = new Vector3((float)world.x, (float)world.y, (float)world.z);
+                return true;
             }
             catch (Exception exception)
             {
+                // 坐标转换/反射任何一步失败都交给 VEFX，而不是直接吞成默认风。
                 WarnKwpOnce(exception);
                 return false;
             }
-
-            if (!IsFinite(u) || !IsFinite(v) || !IsFinite(w) ||
-                WindMath.IsZeroWind(u, v, w, WindMath.ZeroWindEpsilon))
-            {
-                return false;
-            }
-
-            Vector3d up = body.GetSurfaceNVector(lat, lon).normalized;
-            Vector3d basePos = body.GetWorldSurfacePosition(lat, lon, 0.0);
-            Vector3d east = (body.GetWorldSurfacePosition(lat, lon + 1e-4, 0.0) - basePos).normalized;
-            Vector3d north = (body.GetWorldSurfacePosition(lat + 1e-4, lon, 0.0) - basePos).normalized;
-
-            if (!IsUsableBasis(up) || !IsUsableBasis(east) || !IsUsableBasis(north))
-            {
-                return false;
-            }
-
-            WindMath.Vec3 world = WindMath.EnuToWorld(
-                u, v, w,
-                new WindMath.Vec3(east.x, east.y, east.z),
-                new WindMath.Vec3(north.x, north.y, north.z),
-                new WindMath.Vec3(up.x, up.y, up.z));
-
-            wind = new Vector3((float)world.x, (float)world.y, (float)world.z);
-            return true;
         }
 
         /// <summary>
