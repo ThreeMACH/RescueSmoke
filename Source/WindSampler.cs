@@ -1,25 +1,37 @@
 using System;
+using System.Globalization;
 using System.Reflection;
 using UnityEngine;
 
 namespace RescueSmoke
 {
     /// <summary>
-    /// 风场采样：KWP（KerbalWeatherProject）气候学风优先，其次软反射 VEFX
-    /// （<c>VolumetricExplosions.Sources.Wind</c>），都不可用时返回 <see cref="DefaultWind"/>。
-    /// 采样结果静态缓存 0.5 s / 50 m，8 团烟柱共用，避免每帧反射。
-    /// 不编译期依赖 KWP / VEFX 程序集，未安装时照常工作。
+    /// 风场采样。按优先级取**第一个非零**风源，绝不叠加：
+    /// <list type="number">
+    /// <item>Keystone（<c>Keystone.Weather.Wind</c>，世界点、含阵风；须主线程）；</item>
+    /// <item>FAR 风槽（<c>FARAtmosphere.GetWind</c>，可能是 WindUnifier / KWP / NW）；</item>
+    /// <item>KWP 气候（<c>climate_api</c> 四参数，仅 Kerbin；两参数仅作再降级）；</item>
+    /// <item>NaturalWeather（<c>Bridge.Wind(Vessel)</c>，飞行器处）；</item>
+    /// <item>Nature's Fury（<c>TornadoBridge.Active</c> + <c>WindNow/DirWorld</c>，飞行器处）；</item>
+    /// <item>VEFX（<c>VolumetricExplosions.Sources.Wind</c>）；</item>
+    /// <item>默认轻风 <see cref="DefaultWind"/>。</item>
+    /// </list>
+    /// 结果静态缓存 0.5 s / 50 m，8 团烟柱共用，避免每帧反射。
+    /// 反射失败、类型缺失、异常都只降级并只告警一次，不向调用方抛出。
+    /// <para>
+    /// **线程约束**：本类必须在游戏主线程调用（当前唯一调用点是
+    /// <see cref="SmokeVolume.Update"/> → <see cref="SmokeVolume.UpdateWindLean"/>）。
+    /// Keystone / FAR 槽 / NaturalWeather 内部都要求主线程，离线程会静默返回零风；
+    /// KWP 的 <c>get_dim_idx</c> 还会写静态数组，同样不适合并发。
+    /// </para>
     /// </summary>
     public static class WindSampler
     {
-        /// <summary>默认轻风 (m/s)：KWP 与 VEFX 都不可用时的退化值。</summary>
+        /// <summary>默认轻风 (m/s)：所有风源都不可用时的退化值。</summary>
         public static readonly Vector3 DefaultWind = new Vector3(
             WindMath.DefaultWindX,
             WindMath.DefaultWindY,
             WindMath.DefaultWindZ);
-
-        /// <summary>风速上限（m/s）：外部风场给出荒谬值时截断，避免烟被吹飞。</summary>
-        private const float MaxWindSpeed = 15f;
 
         /// <summary>缓存有效期（秒）。</summary>
         private const float CacheSeconds = 0.5f;
@@ -27,52 +39,72 @@ namespace RescueSmoke
         /// <summary>位置移动超过该距离（米）时强制重采样。</summary>
         private const float CachePositionMeters = 50f;
 
-        private const string KwpTypeName = "KerbalWeatherProject.weather_api";
-        private const string KwpUName = "uwind";
-        private const string KwpVName = "vwind";
-        private const string KwpWName = "zwind";
-
-        private const string SourcesTypeName = "VolumetricExplosions.Sources";
-        private const string WindFieldName = "Wind";
+        private const string KeystoneTypeName = "Keystone.Weather";
+        private const string FarTypeName = "FerramAerospaceResearch.FARAtmosphere";
+        private const string KwpClimateTypeName = "KerbalWeatherProject.climate_api";
+        private const string KwpWeatherTypeName = "KerbalWeatherProject.weather_api";
+        private const string NwBridgeTypeName = "NaturalWeather.Bridge";
+        private const string NfBridgeTypeName = "OceanWaves.TornadoBridge";
+        private const string NfBridgeLegacyTypeName = "TornadoBridge";
+        private const string NfWeatherTypeName = "KSPTornadoWeather";
+        private const string VefxSourcesTypeName = "VolumetricExplosions.Sources";
+        private const string VefxWindFieldName = "Wind";
         private const string BreezeWindFieldName = "wind";
 
-        /// <summary>KWP 类型/方法是否已扫描；失败结果也缓存。</summary>
-        private static bool _kwpScanned;
+        /// <summary>所有反射成员只解析一次；缺失结果同样缓存。</summary>
+        private static bool _resolved;
 
-        /// <summary>KWP 的 u/v/w 方法；4 参数重载优先，否则使用 2 参数（altitude, ut）。</summary>
-        private static MethodInfo _kwpU;
-        private static MethodInfo _kwpV;
-        private static MethodInfo _kwpW;
+        // P0 Keystone
+        private static MethodInfo _keystoneWind;
+        private static PropertyInfo _keystoneThere;
 
-        /// <summary>true = 方法接收 (lat, lon, alt, ut)；false = 接收 (alt, ut)。</summary>
-        private static bool _kwpFourArgs;
+        // P1 FAR
+        private static MethodInfo _farGetWind;
 
-        /// <summary>KWP 调用异常只警告一次，避免每帧刷日志。</summary>
-        private static bool _kwpWarned;
+        // P2 KWP：四参数在 climate_api，两参数在 weather_api
+        private static MethodInfo _kwpU4;
+        private static MethodInfo _kwpV4;
+        private static MethodInfo _kwpW4;
+        private static MethodInfo _kwpU2;
+        private static MethodInfo _kwpV2;
+        private static MethodInfo _kwpW2;
 
-        /// <summary>是否已经扫过一遍 VEFX 程序集。</summary>
-        private static bool _vefxScanned;
+        // P3 NaturalWeather
+        private static MethodInfo _nwBridgeWind;
 
-        /// <summary>解析成功后的 VEFX 风场委托（缓存）；未接线时为 null。</summary>
-        private static Delegate _windDelegate;
+        // P4 Nature's Fury
+        private static PropertyInfo _nfFresh;
+        private static MethodInfo _nfActive;
+        private static FieldInfo _nfWindNow;
+        private static PropertyInfo _nfDirWorld;
 
-        /// <summary>VEFX 的 <c>Sources.Wind</c> 静态字段；不可用时为 null。</summary>
-        private static FieldInfo _windField;
-
-        /// <summary><c>Breeze.wind</c> 实例字段；不可用时为 null。</summary>
+        // P5 VEFX
+        private static FieldInfo _vefxWindField;
         private static FieldInfo _breezeWindField;
+        private static Delegate _vefxDelegate;
 
-        /// <summary>VEFX 调用异常只警告一次。</summary>
+        // 每层异常只告警一次
+        private static bool _keystoneWarned;
+        private static bool _farWarned;
+        private static bool _kwpWarned;
+        private static bool _nwWarned;
+        private static bool _nfWarned;
         private static bool _vefxWarned;
+        private static bool _chainWarned;
 
+        // 缓存（0.5 s / 50 m）
         private static bool _hasCache;
         private static Vector3 _cachePosition;
         private static float _cacheRealtime;
         private static Vector3 _cacheWind;
 
+        // 命中来源日志：首次 + 变化时各一次
+        private static bool _hasLoggedSource;
+        private static string _lastSource;
+
         /// <summary>
-        /// 采样 <paramref name="worldPos"/> 处、<paramref name="universalTime"/> 时刻的风速（米/秒）。
-        /// 优先级 KWP → VEFX → <see cref="DefaultWind"/>；任何异常都退化，不向调用方抛。
+        /// 采样 <paramref name="worldPos"/> 处、<paramref name="universalTime"/> 时刻的风速（世界空间，m/s）。
+        /// 只在主线程调用；任何异常都退化为下一层/默认风，不向调用方抛。
         /// </summary>
         public static Vector3 Sample(Vector3 worldPos, double universalTime)
         {
@@ -83,24 +115,52 @@ namespace RescueSmoke
                 return _cacheWind;
             }
 
+            Resolve();
+
             Vector3 wind;
+            string source;
             try
             {
-                if (TrySampleKwp(worldPos, universalTime, out wind) ||
-                    TrySampleVefx(worldPos, universalTime, out wind))
+                if (TrySampleKeystone(worldPos, universalTime, out wind))
                 {
-                    wind = Sanitize(wind);
+                    source = "keystone";
+                }
+                else if (TrySampleFar(worldPos, out wind))
+                {
+                    source = "far-slot";
+                }
+                else if (TrySampleKwp(worldPos, universalTime, out wind))
+                {
+                    source = "kwp";
+                }
+                else if (TrySampleNwBridge(out wind))
+                {
+                    source = "nw-bridge";
+                }
+                else if (TrySampleNaturesFury(out wind))
+                {
+                    source = "nf";
+                }
+                else if (TrySampleVefx(worldPos, universalTime, out wind))
+                {
+                    source = "vefx";
                 }
                 else
                 {
                     wind = DefaultWind;
+                    source = "default";
                 }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // 反射/坐标转换的任何失败都不能影响烟柱渲染。
+                // 最后一层保险：任何未预料的异常都不能打断烟柱更新。
+                WarnOnce(ref _chainWarned, "wind chain", exception);
                 wind = DefaultWind;
+                source = "default";
             }
+
+            wind = Sanitize(wind);
+            LogSource(source, wind);
 
             _hasCache = true;
             _cachePosition = worldPos;
@@ -109,55 +169,197 @@ namespace RescueSmoke
             return wind;
         }
 
+        // ================= P0 Keystone =================
+
         /// <summary>
-        /// KWP 路径。实际安装的 KWP 0.7.x 公开的是 <c>uwind(altitude, ut)</c>（按气候站点加载的数据），
-        /// 因此同时兼容任务说明中的 <c>uwind(lat, lon, alt, ut)</c> 四参数版本：
-        /// 四参数存在时传真实经纬度；否则退回两参数。
-        /// 三分量都接近 0（数据未加载/未启用）时返回 false，交给 VEFX。
+        /// Keystone（NaturalWeather 的公共底座）：<c>Weather.Wind(body, world, ut)</c>。
+        /// 返回世界空间 m/s、含阵风；<c>There == false</c>（NW 未装/关闭）时跳过。
+        /// 只在主线程调用——离线程时 Keystone 自己会返回零风。
+        /// </summary>
+        private static bool TrySampleKeystone(Vector3 worldPos, double universalTime, out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (_keystoneWind == null)
+            {
+                return false;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                // There 为 false 时没有天气 Provider 在应答，直接降级。
+                if (_keystoneThere != null && !(bool)_keystoneThere.GetValue(null, null))
+                {
+                    return false;
+                }
+
+                object result = _keystoneWind.Invoke(null, new object[]
+                {
+                    body,
+                    new Vector3d(worldPos.x, worldPos.y, worldPos.z),
+                    universalTime
+                });
+
+                if (!(result is Vector3d))
+                {
+                    return false;
+                }
+
+                Vector3d value = (Vector3d)result;
+                if (!WindMath.IsFiniteWind(value.x, value.y, value.z) ||
+                    WindMath.IsZeroWind(value.x, value.y, value.z, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
+                wind = new Vector3((float)value.x, (float)value.y, (float)value.z);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _keystoneWarned, "Keystone", exception);
+                return false;
+            }
+        }
+
+        // ================= P1 FAR 风槽 =================
+
+        /// <summary>
+        /// FAR 风槽：<c>FARAtmosphere.GetWind(body, part, world)</c>，世界空间 m/s。
+        /// part 必须是<b>飞行器的 part</b>（KWP 注册时 part 为 null 会直接返回零）；
+        /// WindUnifier 装好后这里就是统一风。<c>GetWind</c> 自己会吞异常并返回零。
+        /// </summary>
+        private static bool TrySampleFar(Vector3 worldPos, out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (_farGetWind == null)
+            {
+                return false;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                Vessel active = FlightGlobals.ActiveVessel;
+                Part part = active != null ? active.rootPart : null;
+
+                object result = _farGetWind.Invoke(null, new object[] { body, part, worldPos });
+                if (!(result is Vector3))
+                {
+                    return false;
+                }
+
+                Vector3 value = (Vector3)result;
+                if (!WindMath.IsFiniteWind(value.x, value.y, value.z) ||
+                    WindMath.IsZeroWind(value.x, value.y, value.z, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
+                wind = value;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _farWarned, "FAR", exception);
+                return false;
+            }
+        }
+
+        // ================= P2 KWP 气候 =================
+
+        /// <summary>
+        /// KWP 气候风：<c>KerbalWeatherProject.climate_api.uwind/vwind/zwind(lat, lon, alt, ut)</c>。
+        /// 经纬度是**度**、海拔米；u 东 / v 北 / w 上 m/s，用 <see cref="WindMath.EnuToWorld"/>
+        /// 合成世界向量。只有 Kerbin 有气候数据，其它天体硬门控。
+        /// 若四参数方法不存在，再降级到 <c>weather_api</c> 的两参数（最后加载站点近似，仅兜底）。
+        /// <para>
+        /// 单位注意：KSP 1.12.5 的 <c>CelestialBody.GetLatLonAlt</c> 返回的就是**度**
+        /// （反编译实现为 <c>Math.Asin(...) * (180.0 / Math.PI)</c>），
+        /// <c>GetSurfaceNVector</c>/<c>GetWorldSurfacePosition</c> 也接收**度**。
+        /// 因此这里不能再乘 180/π，否则会二次转换成 2000°+ 的错误经纬度。
+        /// </para>
         /// </summary>
         private static bool TrySampleKwp(Vector3 worldPos, double universalTime, out Vector3 wind)
         {
             wind = Vector3.zero;
 
+            bool four = _kwpU4 != null && _kwpV4 != null && _kwpW4 != null;
+            bool two = _kwpU2 != null && _kwpV2 != null && _kwpW2 != null;
+            if (!four && !two)
+            {
+                return false;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null ||
+                !string.Equals(body.bodyName, "Kerbin", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             try
             {
-                if (!ResolveKwp())
+                double latitude;
+                double longitude;
+                double altitude;
+                body.GetLatLonAlt(
+                    new Vector3d(worldPos.x, worldPos.y, worldPos.z),
+                    out latitude,
+                    out longitude,
+                    out altitude);
+
+                if (!WindMath.IsFiniteWind(latitude, longitude, altitude))
                 {
                     return false;
                 }
 
-                CelestialBody body = FlightGlobals.currentMainBody;
-                if (body == null)
+                MethodInfo uMethod;
+                MethodInfo vMethod;
+                MethodInfo wMethod;
+                object[] args;
+                if (four)
                 {
-                    return false;
+                    // GetLatLonAlt 已经是度，直接交给 KWP（它要的就是度）。
+                    uMethod = _kwpU4;
+                    vMethod = _kwpV4;
+                    wMethod = _kwpW4;
+                    args = new object[] { latitude, longitude, altitude, universalTime };
+                }
+                else
+                {
+                    // 两参数 weather_api 只认“最后加载站点”的廓线，不能当任意坐标风。
+                    uMethod = _kwpU2;
+                    vMethod = _kwpV2;
+                    wMethod = _kwpW2;
+                    args = new object[] { altitude, universalTime };
                 }
 
-                double lat;
-                double lon;
-                double alt;
-                body.GetLatLonAlt(new Vector3d(worldPos.x, worldPos.y, worldPos.z), out lat, out lon, out alt);
-                if (!IsFinite(lat) || !IsFinite(lon) || !IsFinite(alt))
-                {
-                    return false;
-                }
+                double u = Convert.ToDouble(uMethod.Invoke(null, args), CultureInfo.InvariantCulture);
+                double v = Convert.ToDouble(vMethod.Invoke(null, args), CultureInfo.InvariantCulture);
+                double w = Convert.ToDouble(wMethod.Invoke(null, args), CultureInfo.InvariantCulture);
 
-                object[] args = _kwpFourArgs
-                    ? new object[] { lat, lon, alt, universalTime }
-                    : new object[] { alt, universalTime };
-                double u = (double)_kwpU.Invoke(null, args);
-                double v = (double)_kwpV.Invoke(null, args);
-                double w = (double)_kwpW.Invoke(null, args);
-
-                if (!IsFinite(u) || !IsFinite(v) || !IsFinite(w) ||
+                if (!WindMath.IsFiniteWind(u, v, w) ||
                     WindMath.IsZeroWind(u, v, w, WindMath.ZeroWindEpsilon))
                 {
                     return false;
                 }
 
-                Vector3d up = body.GetSurfaceNVector(lat, lon).normalized;
-                Vector3d basePos = body.GetWorldSurfacePosition(lat, lon, 0.0);
-                Vector3d east = (body.GetWorldSurfacePosition(lat, lon + 1e-4, 0.0) - basePos).normalized;
-                Vector3d north = (body.GetWorldSurfacePosition(lat + 1e-4, lon, 0.0) - basePos).normalized;
+                // 这些 API 与 GetLatLonAlt 一样吃“度”。
+                Vector3d up = body.GetSurfaceNVector(latitude, longitude).normalized;
+                Vector3d basePos = body.GetWorldSurfacePosition(latitude, longitude, altitude);
+                Vector3d east = (body.GetWorldSurfacePosition(latitude, longitude + 1e-4, altitude) - basePos).normalized;
+                Vector3d north = (body.GetWorldSurfacePosition(latitude + 1e-4, longitude, altitude) - basePos).normalized;
 
                 if (!IsUsableBasis(up) || !IsUsableBasis(east) || !IsUsableBasis(north))
                 {
@@ -170,26 +372,148 @@ namespace RescueSmoke
                     new WindMath.Vec3(north.x, north.y, north.z),
                     new WindMath.Vec3(up.x, up.y, up.z));
 
+                if (!WindMath.IsFiniteWind(world.x, world.y, world.z) ||
+                    Math.Abs(world.x) + Math.Abs(world.y) + Math.Abs(world.z) <= WindMath.ZeroWindEpsilon)
+                {
+                    return false;
+                }
+
                 wind = new Vector3((float)world.x, (float)world.y, (float)world.z);
                 return true;
             }
             catch (Exception exception)
             {
-                // 坐标转换/反射任何一步失败都交给 VEFX，而不是直接吞成默认风。
-                WarnKwpOnce(exception);
+                WarnOnce(ref _kwpWarned, "KWP", exception);
                 return false;
             }
         }
 
+        // ================= P3 NaturalWeather =================
+
+        /// <summary>
+        /// NaturalWeather：<c>NaturalWeather.Bridge.Wind(Vessel)</c>，世界空间 m/s。
+        /// 只在 NW 的 Weather.On / Push 打开时有非零值，且是**飞行器处**的风。
+        /// 正常情况下 P0 Keystone 已覆盖这一层，这里只兜底老版本 Keystone。
+        /// </summary>
+        private static bool TrySampleNwBridge(out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (_nwBridgeWind == null)
+            {
+                return false;
+            }
+
+            Vessel vessel = FlightGlobals.ActiveVessel;
+            if (vessel == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                object result = _nwBridgeWind.Invoke(null, new object[] { vessel });
+                if (!(result is Vector3d))
+                {
+                    return false;
+                }
+
+                Vector3d value = (Vector3d)result;
+                if (!WindMath.IsFiniteWind(value.x, value.y, value.z) ||
+                    WindMath.IsZeroWind(value.x, value.y, value.z, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
+                wind = new Vector3((float)value.x, (float)value.y, (float)value.z);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _nwWarned, "NaturalWeather", exception);
+                return false;
+            }
+        }
+
+        // ================= P4 Nature's Fury =================
+
+        /// <summary>
+        /// Nature's Fury：<c>TornadoBridge.Active(body)</c> 为 true（含 <c>Fresh</c> 30 帧内、
+        /// 天体匹配、<c>UseIt</c>）时，用 <c>KSPTornadoWeather.WindNow</c>（含湍流/涡旋的模长）
+        /// × <c>TornadoBridge.DirWorld</c>（环境风水平方向）合成世界风。
+        /// 注意这是**飞行器处**的风；且只作兜底，绝不与 Keystone/NW 叠加。
+        /// </summary>
+        private static bool TrySampleNaturesFury(out Vector3 wind)
+        {
+            wind = Vector3.zero;
+            if (_nfActive == null || _nfWindNow == null || _nfDirWorld == null)
+            {
+                return false;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                // Active 内部已含 Fresh；这里再显式检查一次，防止版本差异。
+                if (_nfFresh != null && !(bool)_nfFresh.GetValue(null, null))
+                {
+                    return false;
+                }
+
+                object active = _nfActive.Invoke(null, new object[] { body });
+                if (!(active is bool) || !(bool)active)
+                {
+                    return false;
+                }
+
+                object nowObject = _nfWindNow.GetValue(null);
+                object dirObject = _nfDirWorld.GetValue(null, null);
+                if (!(nowObject is float) || !(dirObject is Vector3))
+                {
+                    return false;
+                }
+
+                float now = (float)nowObject;
+                Vector3 dir = (Vector3)dirObject;
+                if (!WindMath.IsFiniteWind(now, 0.0, 0.0) || now <= 0.01f ||
+                    dir.sqrMagnitude < 0.1f)
+                {
+                    return false;
+                }
+
+                Vector3 combined = dir.normalized * now;
+                if (!WindMath.IsFiniteWind(combined.x, combined.y, combined.z) ||
+                    WindMath.IsZeroWind(combined.x, combined.y, combined.z, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
+                wind = combined;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _nfWarned, "Nature's Fury", exception);
+                return false;
+            }
+        }
+
+        // ================= P5 VEFX =================
+
         /// <summary>
         /// VEFX 路径：反射读取 <c>VolumetricExplosions.Sources.Wind</c>
         /// （<c>Func&lt;Vector3d, double, Breeze&gt;</c>）并取 <c>Breeze.wind</c>。
+        /// 保留原有实现。
         /// </summary>
         private static bool TrySampleVefx(Vector3 worldPos, double universalTime, out Vector3 wind)
         {
             wind = Vector3.zero;
 
-            if (!ResolveVefx())
+            if (_vefxWindField == null || _breezeWindField == null)
             {
                 return false;
             }
@@ -197,16 +521,16 @@ namespace RescueSmoke
             try
             {
                 // 委托只在首次非空时缓存；VEFX 可能晚于本 mod 接线，所以缓存为空时仍读字段。
-                Delegate breeze = _windDelegate;
+                Delegate breeze = _vefxDelegate;
                 if (breeze == null)
                 {
-                    breeze = _windField.GetValue(null) as Delegate;
+                    breeze = _vefxWindField.GetValue(null) as Delegate;
                     if (breeze == null)
                     {
                         return false;
                     }
 
-                    _windDelegate = breeze;
+                    _vefxDelegate = breeze;
                 }
 
                 object result = breeze.DynamicInvoke(new object[]
@@ -227,99 +551,208 @@ namespace RescueSmoke
                 }
 
                 Vector3d vector = (Vector3d)value;
+                if (!WindMath.IsFiniteWind(vector.x, vector.y, vector.z) ||
+                    WindMath.IsZeroWind(vector.x, vector.y, vector.z, WindMath.ZeroWindEpsilon))
+                {
+                    return false;
+                }
+
                 wind = new Vector3((float)vector.x, (float)vector.y, (float)vector.z);
                 return true;
             }
             catch (Exception exception)
             {
-                WarnVefxOnce(exception);
+                WarnOnce(ref _vefxWarned, "VEFX", exception);
                 return false;
             }
         }
 
-        /// <summary>
-        /// 解析并缓存 KWP 的 u/v/w 方法。只扫描一次；4 参数重载优先，其次 2 参数。
-        /// </summary>
-        private static bool ResolveKwp()
+        // ================= 解析（只做一次） =================
+
+        private static void Resolve()
         {
-            if (_kwpScanned)
+            if (_resolved)
             {
-                return _kwpU != null && _kwpV != null && _kwpW != null;
+                return;
             }
 
-            _kwpScanned = true;
+            _resolved = true;
+            ResolveKeystone();
+            ResolveFar();
+            ResolveKwp();
+            ResolveNwBridge();
+            ResolveNaturesFury();
+            ResolveVefx();
+        }
 
+        private static void ResolveKeystone()
+        {
             try
             {
-                Type type = FindType(KwpTypeName);
+                Type type = FindType(KeystoneTypeName);
                 if (type == null)
                 {
-                    return false;
+                    return;
                 }
 
-                const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
-                Type[] four = { typeof(double), typeof(double), typeof(double), typeof(double) };
-                MethodInfo u = type.GetMethod(KwpUName, flags, null, four, null);
-                MethodInfo v = type.GetMethod(KwpVName, flags, null, four, null);
-                MethodInfo w = type.GetMethod(KwpWName, flags, null, four, null);
-
-                if (u != null && v != null && w != null)
-                {
-                    _kwpFourArgs = true;
-                    _kwpU = u;
-                    _kwpV = v;
-                    _kwpW = w;
-                    return true;
-                }
-
-                Type[] two = { typeof(double), typeof(double) };
-                u = type.GetMethod(KwpUName, flags, null, two, null);
-                v = type.GetMethod(KwpVName, flags, null, two, null);
-                w = type.GetMethod(KwpWName, flags, null, two, null);
-
-                if (u != null && v != null && w != null)
-                {
-                    _kwpFourArgs = false;
-                    _kwpU = u;
-                    _kwpV = v;
-                    _kwpW = w;
-                    return true;
-                }
-
-                return false;
+                _keystoneWind = type.GetMethod(
+                    "Wind",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(CelestialBody), typeof(Vector3d), typeof(double) },
+                    null);
+                _keystoneThere = type.GetProperty("There", BindingFlags.Public | BindingFlags.Static);
             }
             catch (Exception exception)
             {
-                WarnKwpOnce(exception);
-                return false;
+                WarnOnce(ref _keystoneWarned, "Keystone", exception);
             }
         }
 
-        /// <summary>
-        /// 解析并缓存 VEFX 的 <c>Sources.Wind</c> 字段与 <c>Breeze.wind</c> 字段。
-        /// 只扫一次程序集；失败结果同样缓存。
-        /// </summary>
-        private static bool ResolveVefx()
+        private static void ResolveFar()
         {
-            if (_vefxScanned)
-            {
-                return _windField != null && _breezeWindField != null;
-            }
-
-            _vefxScanned = true;
-
             try
             {
-                Type sources = FindType(SourcesTypeName);
-                if (sources == null)
+                Type type = FindType(FarTypeName);
+                if (type == null)
                 {
-                    return false;
+                    return;
                 }
 
-                FieldInfo windField = sources.GetField(WindFieldName, BindingFlags.Public | BindingFlags.Static);
+                _farGetWind = type.GetMethod(
+                    "GetWind",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(CelestialBody), typeof(Part), typeof(Vector3) },
+                    null);
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _farWarned, "FAR", exception);
+            }
+        }
+
+        private static void ResolveKwp()
+        {
+            try
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+
+                // 四参数在 climate_api（KWP 真正的按经纬度风）；先找它。
+                Type climate = FindType(KwpClimateTypeName);
+                if (climate != null)
+                {
+                    Type[] four = { typeof(double), typeof(double), typeof(double), typeof(double) };
+                    MethodInfo u = climate.GetMethod("uwind", flags, null, four, null);
+                    MethodInfo v = climate.GetMethod("vwind", flags, null, four, null);
+                    MethodInfo w = climate.GetMethod("zwind", flags, null, four, null);
+                    if (u != null && v != null && w != null)
+                    {
+                        _kwpU4 = u;
+                        _kwpV4 = v;
+                        _kwpW4 = w;
+                    }
+                }
+
+                // 四参数缺失时才退化到 weather_api 的两参数（站点廓线近似）。
+                if (_kwpU4 == null)
+                {
+                    Type weather = FindType(KwpWeatherTypeName);
+                    if (weather != null)
+                    {
+                        Type[] two = { typeof(double), typeof(double) };
+                        MethodInfo u = weather.GetMethod("uwind", flags, null, two, null);
+                        MethodInfo v = weather.GetMethod("vwind", flags, null, two, null);
+                        MethodInfo w = weather.GetMethod("zwind", flags, null, two, null);
+                        if (u != null && v != null && w != null)
+                        {
+                            _kwpU2 = u;
+                            _kwpV2 = v;
+                            _kwpW2 = w;
+                        }
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _kwpWarned, "KWP", exception);
+            }
+        }
+
+        private static void ResolveNwBridge()
+        {
+            try
+            {
+                Type type = FindType(NwBridgeTypeName);
+                if (type == null)
+                {
+                    return;
+                }
+
+                _nwBridgeWind = type.GetMethod(
+                    "Wind",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(Vessel) },
+                    null);
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _nwWarned, "NaturalWeather", exception);
+            }
+        }
+
+        private static void ResolveNaturesFury()
+        {
+            try
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.Static;
+
+                Type bridge = FindType(NfBridgeTypeName);
+                if (bridge == null)
+                {
+                    // 旧版/其它分支可能放在全局命名空间。
+                    bridge = FindType(NfBridgeLegacyTypeName);
+                }
+
+                if (bridge != null)
+                {
+                    _nfActive = bridge.GetMethod(
+                        "Active",
+                        flags,
+                        null,
+                        new[] { typeof(CelestialBody) },
+                        null);
+                    _nfDirWorld = bridge.GetProperty("DirWorld", flags);
+                }
+
+                Type weather = FindType(NfWeatherTypeName);
+                if (weather != null)
+                {
+                    _nfWindNow = weather.GetField("WindNow", flags);
+                    _nfFresh = weather.GetProperty("Fresh", flags);
+                }
+            }
+            catch (Exception exception)
+            {
+                WarnOnce(ref _nfWarned, "Nature's Fury", exception);
+            }
+        }
+
+        private static void ResolveVefx()
+        {
+            try
+            {
+                Type sources = FindType(VefxSourcesTypeName);
+                if (sources == null)
+                {
+                    return;
+                }
+
+                FieldInfo windField = sources.GetField(VefxWindFieldName, BindingFlags.Public | BindingFlags.Static);
                 if (windField == null)
                 {
-                    return false;
+                    return;
                 }
 
                 // 委托类型是 Func<Vector3d, double, Breeze>，最后一个泛型参数就是 Breeze；
@@ -338,7 +771,7 @@ namespace RescueSmoke
 
                 if (breezeType == null)
                 {
-                    return false;
+                    return;
                 }
 
                 FieldInfo breezeWindField = breezeType.GetField(
@@ -347,22 +780,42 @@ namespace RescueSmoke
 
                 if (breezeWindField == null)
                 {
-                    return false;
+                    return;
                 }
 
-                _windField = windField;
+                _vefxWindField = windField;
                 _breezeWindField = breezeWindField;
-                return true;
             }
             catch (Exception exception)
             {
-                WarnVefxOnce(exception);
-                return false;
+                WarnOnce(ref _vefxWarned, "VEFX", exception);
             }
         }
 
         private static Type FindType(string fullName)
         {
+            try
+            {
+                // KSP 已加载程序集优先（mod 程序集都在这里注册）。
+                foreach (AssemblyLoader.LoadedAssembly loaded in AssemblyLoader.loadedAssemblies)
+                {
+                    if (loaded == null || loaded.assembly == null)
+                    {
+                        continue;
+                    }
+
+                    Type type = loaded.assembly.GetType(fullName, false);
+                    if (type != null)
+                    {
+                        return type;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // AssemblyLoader 尚未初始化时退回 AppDomain 扫描。
+            }
+
             Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
             for (int i = 0; i < assemblies.Length; i++)
             {
@@ -376,57 +829,52 @@ namespace RescueSmoke
             return null;
         }
 
-        private static bool IsFinite(double value)
-        {
-            return !double.IsNaN(value) && !double.IsInfinity(value);
-        }
-
         private static bool IsUsableBasis(Vector3d vector)
         {
-            return IsFinite(vector.x) && IsFinite(vector.y) && IsFinite(vector.z) &&
+            return WindMath.IsFiniteWind(vector.x, vector.y, vector.z) &&
                    vector.sqrMagnitude > 1e-12;
         }
 
-        private static void WarnKwpOnce(Exception exception)
-        {
-            if (_kwpWarned)
-            {
-                return;
-            }
-
-            _kwpWarned = true;
-            Debug.LogWarning("[RescueSmoke] KWP wind unavailable, falling back to VEFX/default: " +
-                             exception.GetType().Name + ": " + exception.Message);
-        }
-
-        private static void WarnVefxOnce(Exception exception)
-        {
-            if (_vefxWarned)
-            {
-                return;
-            }
-
-            _vefxWarned = true;
-            Debug.LogWarning("[RescueSmoke] VEFX wind unavailable, falling back to default: " +
-                             exception.GetType().Name + ": " + exception.Message);
-        }
-
-        /// <summary>过滤 NaN/Infinity，并把风速截断到 <see cref="MaxWindSpeed"/>。</summary>
+        /// <summary>数值保护：NaN/Infinity 回落默认风；模长截到 <see cref="WindMath.MaxWindSpeed"/>。</summary>
         private static Vector3 Sanitize(Vector3 wind)
         {
-            if (float.IsNaN(wind.x) || float.IsNaN(wind.y) || float.IsNaN(wind.z) ||
-                float.IsInfinity(wind.x) || float.IsInfinity(wind.y) || float.IsInfinity(wind.z))
+            if (!WindMath.IsFiniteWind(wind.x, wind.y, wind.z))
             {
                 return DefaultWind;
             }
 
-            float magnitude = wind.magnitude;
-            if (magnitude > MaxWindSpeed)
+            WindMath.Vec3 safe = WindMath.Sanitize(
+                wind.x, wind.y, wind.z, WindMath.MaxWindSpeed);
+            return new Vector3((float)safe.x, (float)safe.y, (float)safe.z);
+        }
+
+        /// <summary>首次命中与来源变化时各打印一次，便于游戏内确认走了哪一级。</summary>
+        private static void LogSource(string source, Vector3 wind)
+        {
+            if (_hasLoggedSource && string.Equals(_lastSource, source, StringComparison.Ordinal))
             {
-                return wind * (MaxWindSpeed / magnitude);
+                return;
             }
 
-            return wind;
+            _hasLoggedSource = true;
+            _lastSource = source;
+            Debug.Log("[RescueSmoke] wind source: " + source + " wind=(" +
+                      wind.x.ToString("F2", CultureInfo.InvariantCulture) + ", " +
+                      wind.y.ToString("F2", CultureInfo.InvariantCulture) + ", " +
+                      wind.z.ToString("F2", CultureInfo.InvariantCulture) + ")");
+        }
+
+        private static void WarnOnce(ref bool warned, string source, Exception exception)
+        {
+            if (warned)
+            {
+                return;
+            }
+
+            warned = true;
+            Debug.LogWarning("[RescueSmoke] " + source +
+                             " wind unavailable, falling back: " +
+                             exception.GetType().Name + ": " + exception.Message);
         }
     }
 }
