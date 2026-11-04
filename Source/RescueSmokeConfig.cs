@@ -23,8 +23,8 @@ namespace RescueSmoke
         /// <summary>旧版生命周期字段（秒）；v3 不再驱动生命周期，保留解析以兼容旧 cfg。</summary>
         public float duration = 240f;
 
-        /// <summary>烟柱底部直径（米），默认 0.7。</summary>
-        public float bottomWidth = 0.7f;
+        /// <summary>烟柱底部直径（米），默认 0.5。</summary>
+        public float bottomWidth = 0.5f;
 
         /// <summary>烟柱顶部直径（米），默认 9。</summary>
         public float topWidth = 9f;

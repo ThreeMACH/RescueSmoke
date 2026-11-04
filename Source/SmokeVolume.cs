@@ -5,9 +5,9 @@ namespace RescueSmoke
 {
     /// <summary>
     /// 单个烟源（世界轴对齐体积盒 + raymarch 材质）。
-    /// v5：烟柱锚定在小绿人脚底并跟随移动；风驱动顶部倾斜（不累积位移）；
-    /// 外观为「底部极浓、2-4 m 内张开、多尺度菜花团堆叠、顶部被风吹散」的
-    /// 真实橙色信号烟；深核 #C2410C / 主体 #FF5A00 / 受光亮边 #FFB066。
+    /// v7：烟柱锚定在小绿人脚底并跟随移动；风驱动顶部倾斜（不累积位移）；
+    /// 密度不再受固定半径轮廓约束，而是「羽流包络 × 3D 噪声团块 × 涡旋位移」，
+    /// 边缘自然破碎、越高越散、根部细而浓；暖橙 + 轻微自发光。
     /// 加载不到自定义 shader 时回退到内置半透明 shader（占位路径保持不变）。
     /// </summary>
     public class SmokeVolume : MonoBehaviour
@@ -37,8 +37,11 @@ namespace RescueSmoke
         /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
         private const float DefaultFadeOutSeconds = 15f;
 
-        /// <summary>消光系数（1/m）；v5 因多尺度菜花重映射把密度提高，保证团块核心仍不透光。</summary>
-        private const float DefaultDensity = 0.55f;
+        /// <summary>
+        /// 消光系数（1/m）。v7 实测：0.30 时离线积分 OD p99 只有 v5 的 1/3，看起来像一层薄雾；
+        /// 0.45 既比 v5 的 0.55 低 18%，又能让团块核心保持实体感。
+        /// </summary>
+        private const float DefaultDensity = 0.45f;
 
         /// <summary>软深度距离（米）。</summary>
         private const float SoftDistance = 3.0f;
@@ -53,19 +56,16 @@ namespace RescueSmoke
         private const float WarpMeters = 1.5f;
 
         /// <summary>噪声上浮速度（米/秒）。</summary>
-        private const float FlowSpeed = 0.6f;
+        private const float FlowSpeed = 0.75f;
 
-        /// <summary>自阴影强度。</summary>
-        private const float SelfShadow = 0.70f;
+        /// <summary>自阴影强度；v7 降到 0.30，密集区不再发黑。</summary>
+        private const float SelfShadow = 0.30f;
 
-        /// <summary>默认主体色 #FF5A00；等于它时使用精确的深核/亮边色板。</summary>
-        private static readonly Color DefaultBaseColor = new Color(1f, 0.35f, 0f, 1f);
+        /// <summary>深核 = 主体色 × 0.82。</summary>
+        private const float DeepColorScale = 0.82f;
 
-        /// <summary>深核/烟炱 #C2410C。</summary>
-        private static readonly Color DeepCoreColor = new Color(0.761f, 0.255f, 0.047f, 1f);
-
-        /// <summary>受光亮边 #FFB066。</summary>
-        private static readonly Color SunlitRimColor = new Color(1f, 0.69f, 0.40f, 1f);
+        /// <summary>亮边 = 主体色向白色插值 35%。</summary>
+        private const float RimColorWhiten = 0.35f;
 
         private const string TintColorProperty = "_TintColor";
         private const string ColorProperty = "_Color";
@@ -116,7 +116,7 @@ namespace RescueSmoke
         private Vector3 _center;
         private Vector3 _boxSize;
         private float _height = 22f;
-        private float _bottomRadius = 0.35f;
+        private float _bottomRadius = 0.25f;
         private float _topRadius = 4.5f;
         private float _grow;
         private Vector3 _leanTarget;
@@ -199,7 +199,7 @@ namespace RescueSmoke
             RescueSmokeConfig effective = cfg ?? new RescueSmokeConfig();
 
             float topWidth = Mathf.Clamp(Sanitize(effective.topWidth, 9f), 0.5f, 40f);
-            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.7f), 0.2f, topWidth);
+            float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.5f), 0.2f, topWidth);
             float height = Mathf.Clamp(Sanitize(effective.height, 22f), 4f, 120f);
             float fadeOut = Mathf.Clamp(Sanitize(effective.fadeOut, DefaultFadeOutSeconds), 3f, 60f);
 
@@ -551,20 +551,9 @@ namespace RescueSmoke
             float daylight;
             ResolveSun(out sunDir, out sunColor, out sunIntensity, out ambient, out ambientColor, out daylight);
 
-            // 默认橙色时用精确的 #C2410C / #FFB066 色板；玩家改色时按主体色推导，
-            // 保证“深核心 / 主体 / 亮边”的明度关系不崩。
-            Color deepColor;
-            Color rimColor;
-            if (IsDefaultPaletteColor(_baseColor))
-            {
-                deepColor = DeepCoreColor;
-                rimColor = SunlitRimColor;
-            }
-            else
-            {
-                deepColor = _baseColor * 0.72f;
-                rimColor = Color.Lerp(_baseColor, Color.white, 0.25f);
-            }
+            // v7：深核/亮边直接从主体色推导，不再写死色板——主体更暖、深核不脏。
+            Color deepColor = _baseColor * DeepColorScale;
+            Color rimColor = Color.Lerp(_baseColor, Color.white, RimColorWhiten);
 
             _material.SetColor(BaseColorProperty, _baseColor);
             _material.SetColor(DeepColorProperty, deepColor);
@@ -612,7 +601,7 @@ namespace RescueSmoke
             sunDir = Vector3.up;
             sunColor = Color.white;
             sunIntensity = 0.85f;
-            ambient = 0.30f;
+            ambient = 0.50f;
             ambientColor = new Color(0.55f, 0.65f, 0.82f);
             daylight = 1f;
 
@@ -638,7 +627,7 @@ namespace RescueSmoke
 
             sunColor = Color.Lerp(new Color(0.05f, 0.05f, 0.08f), Color.white, daylight);
             sunIntensity = Mathf.Lerp(0.05f, 0.85f, daylight);
-            ambient = Mathf.Lerp(0.12f, 0.30f, daylight);
+            ambient = Mathf.Lerp(0.12f, 0.50f, daylight);
             ambientColor = Color.Lerp(new Color(0.20f, 0.24f, 0.32f), new Color(0.55f, 0.65f, 0.82f), daylight);
         }
 
@@ -761,14 +750,6 @@ namespace RescueSmoke
             }
 
             return Mathf.Clamp01(value);
-        }
-
-        /// <summary>是否仍是默认橙色 #FF5A00（允许 1e-3 的浮点/字符串解析误差）。</summary>
-        private static bool IsDefaultPaletteColor(Color color)
-        {
-            return Mathf.Abs(color.r - DefaultBaseColor.r) < 1e-3f
-                && Mathf.Abs(color.g - DefaultBaseColor.g) < 1e-3f
-                && Mathf.Abs(color.b - DefaultBaseColor.b) < 1e-3f;
         }
     }
 }

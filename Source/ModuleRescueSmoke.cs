@@ -6,14 +6,14 @@ namespace RescueSmoke
     /// <summary>
     /// EVA 小绿人的右键 PAW 开关。
     /// 由 MM patch（Patches\RescueSmoke_EVA.cfg）加到 kerbalEVA* 上：
-    /// 点「开启求救烟雾」后生成跟随小绿人的锥形烟柱并持续冒烟，
+    /// 点「开启求救烟雾」后生成跟随小绿人的湍流体积烟柱并持续冒烟，
     /// 再点「关闭求救烟雾」停止跟随并在 <c>fadeOut</c> 秒内自然淡出。
     /// </summary>
     public class ModuleRescueSmoke : PartModule
     {
-        /// <summary>烟柱底部直径（米）。</summary>
+        /// <summary>烟柱底部直径（米），默认 0.5。</summary>
         [KSPField]
-        public float bottomWidth = 0.7f;
+        public float bottomWidth = 0.5f;
 
         /// <summary>烟柱顶部直径（米）。</summary>
         [KSPField]
