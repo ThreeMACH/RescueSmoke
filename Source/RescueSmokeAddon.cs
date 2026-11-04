@@ -325,6 +325,9 @@ namespace RescueSmoke
 
                 if (oldest != null)
                 {
+                    // 先标记「被上限驱逐」，OnDestroy 时回调所属模块复位开关，
+                    // 避免模块 0.5 s 巡检发现 _volume==null 又补建、再踢掉别的烟源形成死循环。
+                    oldest.MarkEvicted();
                     Destroy(oldest.gameObject);
                 }
             }

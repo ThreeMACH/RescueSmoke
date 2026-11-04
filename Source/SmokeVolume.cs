@@ -108,6 +108,7 @@ namespace RescueSmoke
         private float _insideBlend;
         private float _seed;
         private bool _depthAvailable = true;
+        private bool _evicted;
 
         /// <summary>生长/生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
@@ -125,6 +126,18 @@ namespace RescueSmoke
         public bool IsFollowing
         {
             get { return _following; }
+        }
+
+        /// <summary>烟源所属的 EVA 模块；被 maxSmokes 上限驱逐时用它回调关闭开关。未挂 owner 时为 null。</summary>
+        public ModuleRescueSmoke Owner { get; set; }
+
+        /// <summary>
+        /// 标记「因 maxSmokes 上限被驱逐」。Destroy 前由 <see cref="RescueSmokeAddon.EnforceLimit"/> 调用，
+        /// <see cref="OnDestroy"/> 会回调 owner 把 smokeActive 复位，避免模块巡检时再补建形成创建/销毁死循环。
+        /// </summary>
+        public void MarkEvicted()
+        {
+            _evicted = true;
         }
 
         /// <summary>兼容旧调用的无跟随重载。</summary>
@@ -323,6 +336,11 @@ namespace RescueSmoke
             {
                 Destroy(_material);
                 _material = null;
+            }
+
+            if (_evicted && Owner != null)
+            {
+                Owner.OnSmokeEvicted(this);
             }
         }
 

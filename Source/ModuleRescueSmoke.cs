@@ -100,15 +100,25 @@ namespace RescueSmoke
             if (smokeActive)
             {
                 RescueSmokeAddon addon = RescueSmokeAddon.Instance;
-                if (addon == null || !HasAtmosphere())
+                if (addon == null)
+                {
+                    // addon 可能还没 Awake（加载顺序）：保留状态，交给 Update 的 0.5 s 巡检补恢复。
+                    Debug.Log("[RescueSmoke] addon not ready; smoke restore deferred to Update");
+                    _nextCheckTime = 0f;
+                }
+                else if (!HasAtmosphere())
                 {
                     smokeActive = false;
-                    Debug.Log("[RescueSmoke] smokeActive reset: no addon or no atmosphere");
+                    Debug.Log("[RescueSmoke] smokeActive reset: no atmosphere");
                 }
                 else
                 {
                     _volume = addon.StartSmoke(part, BuildConfig());
-                    if (_volume == null)
+                    if (_volume != null)
+                    {
+                        _volume.Owner = this;
+                    }
+                    else
                     {
                         smokeActive = false;
                     }
@@ -216,15 +226,47 @@ namespace RescueSmoke
                 return;
             }
 
-            // 被上限驱逐或场景清理：关闭状态，不再自动重建（恢复由 OnStart 的持久化路径负责），
-            // 否则 EnforceLimit 销毁最旧烟源后，这里每 0.5 s 又补建 → 8 个以上烟源互相踢、死循环。
+            // addon 延迟就绪（加载顺序）时补恢复；被上限驱逐的情况由 OnSmokeEvicted 直接复位开关，
+            // 不会走到这里，所以不会出现「驱逐→补建→再驱逐」的死循环。
             if (_volume == null)
             {
+                RescueSmokeAddon addon = RescueSmokeAddon.Instance;
+                if (addon == null)
+                {
+                    return; // 下个巡检周期再试
+                }
+
+                _volume = addon.StartSmoke(part, BuildConfig());
+                if (_volume != null)
+                {
+                    _volume.Owner = this;
+                    return;
+                }
+
                 smokeActive = false;
                 RefreshEventName();
                 RefreshPaw();
-                ScreenMessages.PostScreenMessage("烟源数量已达上限，求救烟雾已关闭", 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(
+                    "无法生成求救烟雾（烟源数量可能已达上限）", 3f, ScreenMessageStyle.UPPER_CENTER);
             }
+        }
+
+        /// <summary>
+        /// 烟源被 maxSmokes 上限驱逐时的回调（由 <see cref="SmokeVolume.OnDestroy"/> 调用）：
+        /// 复位开关并刷新 PAW，避免 0.5 s 巡检发现 _volume==null 后再次补建形成死循环。
+        /// </summary>
+        internal void OnSmokeEvicted(SmokeVolume volume)
+        {
+            if (!ReferenceEquals(_volume, volume))
+            {
+                return;
+            }
+
+            _volume = null;
+            smokeActive = false;
+            RefreshEventName();
+            RefreshPaw();
+            ScreenMessages.PostScreenMessage("烟源数量已达上限，求救烟雾已关闭", 3f, ScreenMessageStyle.UPPER_CENTER);
         }
 
         /// <summary>PAW 开关事件。</summary>
@@ -268,6 +310,7 @@ namespace RescueSmoke
                 return;
             }
 
+            _volume.Owner = this;
             smokeActive = true;
             RefreshEventName();
             RefreshPaw();
@@ -318,12 +361,16 @@ namespace RescueSmoke
         /// <summary>刷新 PAW 按钮文字（开启/关闭）。</summary>
         private void RefreshEventName()
         {
-            if (Events == null)
+            if (Events == null || !Events.Contains("ToggleRescueSmoke"))
             {
                 return;
             }
 
-            Events["ToggleRescueSmoke"].guiName = smokeActive ? "关闭求救烟雾" : "开启求救烟雾";
+            BaseEvent toggle = Events["ToggleRescueSmoke"];
+            if (toggle != null)
+            {
+                toggle.guiName = smokeActive ? "关闭求救烟雾" : "开启求救烟雾";
+            }
         }
 
         private void RefreshPaw()

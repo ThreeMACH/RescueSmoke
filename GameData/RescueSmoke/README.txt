@@ -20,14 +20,17 @@ Rescue Smoke 0.2.0 — 橙色求救烟雾（v3 跟随式烟柱）
 - GameData\RescueSmoke\PluginData\RescueSmoke.cfg：
   colorR/colorG/colorB（0..1）、bottomWidth/topWidth（底部/顶部直径，米）、
   height（米）、fadeOut（关闭淡出秒数 3..60）、
-  steps（步进数：32/48/64 对应低/中/高）、maxSmokes（1..16）、followPlayer。
+  steps（步进数：32/48/64 对应低/中/高）、maxSmokes（1..16）。
+  followPlayer 为旧键，v3 固定跟随 EVA，保留仅为兼容旧配置。
 - Patches\RescueSmoke_EVA.cfg 里的 MM 字段（同名同义）只在没有全局 cfg 时生效。
 - 全局 cfg 仅在插件启动时读取一次：修改后需重启 KSP（下次进入场景）才生效。
 - 旧键 width 仍可作为 topWidth 的别名读取（同时存在时 topWidth 优先）。
 
 性能
-- 单团占屏 1/4 时 GPU 帧时间增量目标 ≤ 2 ms；8 团同屏 ≤ 6 ms。
-- 同时 6 团以上时新烟团自动降到 steps=32。
+- 目标是单团占屏 1/4 时 GPU 帧时间增量 ≤ 2 ms、8 团同屏 ≤ 6 ms；该数字尚未在
+  8 团场景实测，实际以游戏内帧率为准（设计取舍为观感优先）。
+- 质量档（按同屏烟源数自动降档）：1 团用配置值 48 步/5 octave；2–3 团 40/4；
+  4–6 团 32/4；7 团以上 24/3。
 
 回滚
 - 删除 GameData\RescueSmoke 整个文件夹即可，不改动任何其它文件。
@@ -35,4 +38,4 @@ Rescue Smoke 0.2.0 — 橙色求救烟雾（v3 跟随式烟柱）
 已知限制
 - 体积渲染依赖本 mod 自带的 shader bundle；加载失败时回退为简单半透明盒。
 - 未做 FloatingOrigin 重锚的极端长距离场景（飞离 10 km 以上再回来）可能有位置漂移。
-- 小绿人被回收/场景切换时烟柱会在原地淡出，不会跨场景跟随。
+- 小绿人被回收时烟柱在原地淡出；场景切换时由插件立即清空烟源，不会跨场景跟随。
