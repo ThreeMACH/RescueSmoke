@@ -45,9 +45,41 @@ namespace RescueSmoke
         {
             base.OnStart(state);
 
+            // KSP 1.12 里 Squad 与 SquadExpansion/Serenity 各有一份同名 kerbalEVA 定义，
+            // MM patch 会对两份都应用，EVA part 上可能出现多个本模块 → PAW 里出现多个同名按钮。
+            // 这里只保留一个，避免重复菜单项。
+            RemoveDuplicateModules();
+
             if (part != null && part.partInfo != null)
             {
                 Debug.Log("[RescueSmoke] module loaded on " + part.partInfo.name);
+            }
+        }
+
+        /// <summary>移除 part 上重复的 <see cref="ModuleRescueSmoke"/>（保留第一个）。</summary>
+        private void RemoveDuplicateModules()
+        {
+            if (part == null || part.Modules == null)
+            {
+                return;
+            }
+
+            int seen = 0;
+            for (int i = part.Modules.Count - 1; i >= 0; i--)
+            {
+                PartModule module = part.Modules[i];
+                if (module == null || !(module is ModuleRescueSmoke))
+                {
+                    continue;
+                }
+
+                seen++;
+                if (seen > 1)
+                {
+                    Debug.Log("[RescueSmoke] removing duplicate module on " +
+                              (part.partInfo != null ? part.partInfo.name : "?"));
+                    part.RemoveModule(module);
+                }
             }
         }
 
