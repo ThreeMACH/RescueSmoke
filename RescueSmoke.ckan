@@ -1,0 +1,18 @@
+{
+  "spec_version": "v1.4",
+  "identifier": "RescueSmoke",
+  "name": "Rescue Smoke",
+  "abstract": "Orange distress smoke for EVA kerbals: right-click the Kerbal to raise a true volumetric orange smoke column.",
+  "author": [ "local" ],
+  "license": "restricted",
+  "version": "0.1.0",
+  "ksp_version": "1.12.5",
+  "ksp_version_min": "1.12.0",
+  "install": [
+    {
+      "find": "RescueSmoke",
+      "install_to": "GameData"
+    }
+  ],
+  "tags": [ "effects" ]
+}
