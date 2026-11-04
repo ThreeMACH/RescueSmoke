@@ -121,6 +121,8 @@ namespace RescueSmoke
         private float _bottomRadius = 0.175f;
         private float _topRadius = 4.5f;
         private float _windLeanMax = DefaultWindLeanMax;
+        private float _topWidth = 9f;
+        private float _paramRefreshAt;
         private float _grow;
         private Vector3 _leanTarget;
         private Vector3 _leanWorld;
@@ -229,6 +231,7 @@ namespace RescueSmoke
             _height = height;
             _bottomRadius = bottomWidth * 0.5f;
             _topRadius = topWidth * 0.5f;
+            _topWidth = topWidth;
             _windLeanMax = windLeanMax;
 
             // 盒宽 = 顶部直径 + 余量 + 两侧最大倾斜；倾斜上限越大盒越宽（至少按旧版 10 m 预留）。
@@ -316,6 +319,7 @@ namespace RescueSmoke
             }
 
             _age += Time.deltaTime;
+            RefreshDifficultyParams();
             UpdateFollow();
             UpdateWindLean();
             _grow = Mathf.MoveTowards(_grow, 1f, Time.deltaTime / GrowSeconds);
@@ -332,6 +336,44 @@ namespace RescueSmoke
 
             UpdateBox();
             ApplyMaterialState(CurrentIntensity());
+        }
+
+        /// <summary>
+        /// 飞行中修改 KSP 难度选项（ESC → 设置 → 难度选项 → 求救烟雾）后实时生效：
+        /// 每 0.5 s 读一次 <see cref="RescueSmokeParams.Current"/>，更新烟柱高度、风倾上限与盒宽。
+        /// 难度选项优先于 cfg/patch；读不到时保持当前值。
+        /// </summary>
+        private void RefreshDifficultyParams()
+        {
+            if (Time.time < _paramRefreshAt)
+            {
+                return;
+            }
+
+            _paramRefreshAt = Time.time + 0.5f;
+
+            RescueSmokeParams current = RescueSmokeParams.Current;
+            if (current == null)
+            {
+                return;
+            }
+
+            float height = Mathf.Clamp(current.height, 10f, 60f);
+            float leanMax = Mathf.Clamp(current.windLean, 0f, 30f);
+            if (float.IsNaN(height) || float.IsInfinity(height) ||
+                float.IsNaN(leanMax) || float.IsInfinity(leanMax))
+            {
+                return;
+            }
+
+            _windLeanMax = leanMax;
+            if (Mathf.Abs(height - _height) > 0.01f)
+            {
+                _height = height;
+                float width = _topWidth * 1.5f + 4f + 2f * Mathf.Max(10f, _windLeanMax);
+                _boxSize = new Vector3(width, _height, width);
+                _boxDirty = true;
+            }
         }
 
         /// <summary>让锚点以 0.12 s 时间常数平滑追到目标脚底；目标丢失后冻结在原地。</summary>

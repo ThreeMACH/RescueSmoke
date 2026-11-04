@@ -24,6 +24,7 @@ namespace RescueSmoke
             displayFormat = "F0",
             gameMode = GameParameters.GameMode.ANY,
             autoPersistance = true,
+            unlockedDuringMission = true,
             toolTip = "求救烟雾的烟柱高度（10–60 m，默认 30 m）。")]
         public float height = 30f;
 
@@ -36,6 +37,7 @@ namespace RescueSmoke
             displayFormat = "F0",
             gameMode = GameParameters.GameMode.ANY,
             autoPersistance = true,
+            unlockedDuringMission = true,
             toolTip = "烟柱顶部随风倾斜的最大偏移（0–30 m，默认 15 m）。")]
         public float windLean = 15f;
 
