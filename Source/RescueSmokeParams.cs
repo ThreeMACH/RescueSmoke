@@ -12,8 +12,8 @@ namespace RescueSmoke
     {
         private const float MinHeight = 10f;
         private const float MaxHeight = 60f;
-        private const float MinWindLean = 0f;
-        private const float MaxWindLean = 30f;
+        private const float MinWindLeanDeg = 0f;
+        private const float MaxWindLeanDeg = 90f;
 
         /// <summary>烟柱高度（米），默认 30，范围 10..60。</summary>
         [GameParameters.CustomFloatParameterUI(
@@ -28,18 +28,18 @@ namespace RescueSmoke
             toolTip = "求救烟雾的烟柱高度（10–60 m，默认 30 m）。")]
         public float height = 30f;
 
-        /// <summary>烟柱顶部被风吹斜的最大偏移（米），默认 15，范围 0..30；0 = 不受风影响。</summary>
+        /// <summary>烟柱最大倾斜角（度），默认 45，范围 0..90；实际倾角由风速决定。</summary>
         [GameParameters.CustomFloatParameterUI(
-            "风力倾斜上限 (m)",
-            minValue = MinWindLean,
-            maxValue = MaxWindLean,
-            stepCount = 30,
+            "最大倾斜角 (°)",
+            minValue = MinWindLeanDeg,
+            maxValue = MaxWindLeanDeg,
+            stepCount = 90,
             displayFormat = "F0",
             gameMode = GameParameters.GameMode.ANY,
             autoPersistance = true,
             unlockedDuringMission = true,
-            toolTip = "烟柱顶部随风倾斜的最大偏移（0–30 m，默认 15 m）。")]
-        public float windLean = 15f;
+            toolTip = "实际倾角 = 风速 × 1.5°，上限为本值；0 = 不倾斜，90 = 可被风吹到水平。")]
+        public float windLeanDeg = 45f;
 
         public override string Title
         {
@@ -99,7 +99,7 @@ namespace RescueSmoke
 
         /// <summary>
         /// 把难度选项覆盖到配置对象上（难度选项优先于全局 cfg 与 PartModule 字段）。
-        /// 无游戏/无节点时保持原值。0 是合法的倾斜上限（= 不受风影响）。
+        /// 无游戏/无节点时保持原值。0 是合法的最大倾斜角（= 不倾斜）。
         /// </summary>
         public static void ApplyTo(RescueSmokeConfig config)
         {
@@ -120,9 +120,10 @@ namespace RescueSmoke
                 config.height = Mathf.Clamp(current.height, MinHeight, MaxHeight);
             }
 
-            if (IsFinite(current.windLean))
+            if (IsFinite(current.windLeanDeg))
             {
-                config.windLeanMax = Mathf.Clamp(current.windLean, MinWindLean, MaxWindLean);
+                config.windLeanDegMax = Mathf.Clamp(
+                    current.windLeanDeg, MinWindLeanDeg, MaxWindLeanDeg);
             }
         }
 

@@ -396,7 +396,7 @@ namespace RescueSmoke
         /// <summary>
         /// 从 [KSPField] 构造配置对象。非法值保持 <see cref="RescueSmokeConfig"/> 的默认值；
         /// steps / maxSmokes 按设计文档钳制（8..128 / 1..16）。
-        /// 末尾叠加难度选项（高度 / 风力倾斜上限）；全局 cfg 存在时 StartSmoke 会再覆盖一次，
+        /// 末尾叠加难度选项（高度 / 最大倾斜角）；全局 cfg 存在时 StartSmoke 会再覆盖一次，
         /// 并在覆盖后再应用难度选项，保证「难度选项 &gt; 全局 cfg &gt; patch 字段」。
         /// </summary>
         private RescueSmokeConfig BuildConfig()

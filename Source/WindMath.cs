@@ -4,10 +4,16 @@ namespace RescueSmoke
 {
     /// <summary>
     /// 风场相关的纯 C# 数学：不引用 UnityEngine / KSP，net8 测试工程可直接链接。
-    /// ENU（东/北/上）到世界坐标的合成、顶部倾斜向量限幅、零风判定与默认轻风常量。
+    /// ENU（东/北/上）到世界坐标的合成、风速→倾角换算、倾角→烟柱轴、零风判定与默认轻风常量。
     /// </summary>
     public static class WindMath
     {
+        /// <summary>风速到倾角的换算系数：1 m/s 对应 1.5°。</summary>
+        public const float DegreesPerMeterPerSecond = 1.5f;
+
+        /// <summary>烟柱倾角硬上界（度）：90° = 烟柱可被风吹到完全水平。</summary>
+        public const float MaxLeanDegrees = 90f;
+
         /// <summary>默认轻风 X（东向，m/s）：KWP 与 VEFX 都不可用时的退化值。</summary>
         public const float DefaultWindX = 0.4f;
 
@@ -22,12 +28,12 @@ namespace RescueSmoke
 
         /// <summary>
         /// 风速数值保护上限（m/s）。只防外部风场给出荒谬值（NaN/Infinity/超大），
-        /// **不用于限制烟柱倾斜**：倾斜由 <see cref="ClampLean"/> 单独限制为 5 m。
-        /// NF 龙卷风 80 m/s、NW 阵风 20–30 m/s 都要能完整通过。
+        /// **不用于限制烟柱倾角**：倾角由 <see cref="AngleFromWind"/> 换算、由难度选项/配置的
+        /// 0..90° 上限单独限制。NF 龙卷风 80 m/s、NW 阵风 20–30 m/s 都要能完整通过。
         /// </summary>
         public const float MaxWindSpeed = 80f;
 
-        /// <summary>二维倾斜向量（局部 right/fwd 分量，单位米）。</summary>
+        /// <summary>二维倾斜向量（局部 right/fwd 分量，单位米）。仅保留给旧测试/兼容调用。</summary>
         public struct Lean2
         {
             public float x;
@@ -37,6 +43,21 @@ namespace RescueSmoke
             {
                 this.x = x;
                 this.y = y;
+            }
+        }
+
+        /// <summary>纯 float 的三维向量，避免测试工程依赖 UnityEngine.Vector3。</summary>
+        public struct Vec3f
+        {
+            public float x;
+            public float y;
+            public float z;
+
+            public Vec3f(float x, float y, float z)
+            {
+                this.x = x;
+                this.y = y;
+                this.z = z;
             }
         }
 
@@ -58,6 +79,7 @@ namespace RescueSmoke
         /// <summary>
         /// 把顶部倾斜向量限制在 <paramref name="maxMeters"/> 米以内，方向不变。
         /// 任一分量为 NaN/Infinity、或上限非正时返回零向量。
+        /// <para>v8 起 C# 不再用它计算倾角（改为角度→整柱轴旋转），保留给旧测试/兼容调用。</para>
         /// </summary>
         public static Lean2 ClampLean(float x, float y, float maxMeters)
         {
@@ -76,6 +98,87 @@ namespace RescueSmoke
 
             float scale = (float)(maxMeters / length);
             return new Lean2(x * scale, y * scale);
+        }
+
+        /// <summary>
+        /// 风速 → 烟柱倾角（度）：<c>Clamp(windSpeed × 1.5, 0, maxDeg)</c>。
+        /// <paramref name="maxDeg"/> 自身先钳到 0..90；非有限风速返回 0；非有限上限按 0 处理。
+        /// </summary>
+        public static float AngleFromWind(float windSpeed, float maxDeg)
+        {
+            if (float.IsNaN(windSpeed) || float.IsInfinity(windSpeed))
+            {
+                return 0f;
+            }
+
+            if (float.IsNaN(maxDeg) || float.IsInfinity(maxDeg))
+            {
+                maxDeg = 0f;
+            }
+
+            float cap = Clamp(maxDeg, 0f, MaxLeanDegrees);
+            if (cap <= 0f || windSpeed <= 0f)
+            {
+                return 0f;
+            }
+
+            return Clamp(windSpeed * DegreesPerMeterPerSecond, 0f, cap);
+        }
+
+        /// <summary>倾角数值保护：非有限值归 0，其余钳到 0..90。</summary>
+        public static float SanitizeAngle(float degrees)
+        {
+            if (float.IsNaN(degrees) || float.IsInfinity(degrees))
+            {
+                return 0f;
+            }
+
+            return Clamp(degrees, 0f, MaxLeanDegrees);
+        }
+
+        /// <summary>
+        /// 倾角 → 烟柱轴：<c>normalize(up × cos(deg) + dir × sin(deg))</c>。
+        /// <paramref name="up"/> / <paramref name="dir"/> 无需预先归一化；<paramref name="dir"/> 为零时
+        /// 返回 up（避免 90° 时得到零轴）。0° 返回 up，90° 返回 dir，中间为二者球面插值。
+        /// </summary>
+        public static Vec3f AxisFromAngle(
+            float upX, float upY, float upZ,
+            float dirX, float dirY, float dirZ,
+            float degrees)
+        {
+            double ux = upX;
+            double uy = upY;
+            double uz = upZ;
+            double upLength = Math.Sqrt(ux * ux + uy * uy + uz * uz);
+            if (double.IsNaN(upLength) || double.IsInfinity(upLength) || upLength <= 1e-8)
+            {
+                return new Vec3f(0f, 1f, 0f);
+            }
+
+            ux /= upLength;
+            uy /= upLength;
+            uz /= upLength;
+
+            double dx = dirX;
+            double dy = dirY;
+            double dz = dirZ;
+            double dirLength = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            if (double.IsNaN(dirLength) || double.IsInfinity(dirLength) || dirLength <= 1e-8)
+            {
+                return new Vec3f((float)ux, (float)uy, (float)uz);
+            }
+
+            dx /= dirLength;
+            dy /= dirLength;
+            dz /= dirLength;
+
+            double radians = SanitizeAngle(degrees) * Math.PI / 180.0;
+            double cos = Math.Cos(radians);
+            double sin = Math.Sin(radians);
+            return new Vec3f(
+                (float)(ux * cos + dx * sin),
+                (float)(uy * cos + dy * sin),
+                (float)(uz * cos + dz * sin));
         }
 
         /// <summary>
@@ -160,6 +263,21 @@ namespace RescueSmoke
             }
 
             return Math.Abs(u) <= epsilon && Math.Abs(v) <= epsilon && Math.Abs(w) <= epsilon;
+        }
+
+        private static float Clamp(float value, float min, float max)
+        {
+            if (value < min)
+            {
+                return min;
+            }
+
+            if (value > max)
+            {
+                return max;
+            }
+
+            return value;
         }
     }
 }

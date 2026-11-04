@@ -45,7 +45,8 @@ namespace RescueSmoke
         private static readonly string[] GlobalConfigKeys =
         {
             "color", "colorR", "colorG", "colorB",
-            "duration", "width", "topWidth", "bottomWidth", "height", "windLeanMax", "fadeOut",
+            "duration", "width", "topWidth", "bottomWidth", "height",
+            "windLeanDegMax", "windLeanMax", "fadeOut",
             "steps", "maxSmokes", "windScale", "followPlayer"
         };
 
@@ -95,7 +96,7 @@ namespace RescueSmoke
                           " bottom=" + GlobalConfig.bottomWidth +
                           " top=" + GlobalConfig.topWidth +
                           " height=" + GlobalConfig.height +
-                          " windLeanMax=" + GlobalConfig.windLeanMax +
+                          " windLeanDegMax=" + GlobalConfig.windLeanDegMax +
                           " fadeOut=" + GlobalConfig.fadeOut);
             }
             catch (Exception exception)
@@ -248,7 +249,7 @@ namespace RescueSmoke
         /// 在 <paramref name="part"/> 脚底生成一个跟随该 part 的烟源；超过
         /// <see cref="RescueSmokeConfig.maxSmokes"/> 时先销毁最旧的。
         /// 全局配置存在时用它覆盖 <paramref name="cfg"/>，随后难度选项再覆盖两者的
-        /// height / windLeanMax。返回新烟源（失败时为 null）。
+        /// height / windLeanDegMax。返回新烟源（失败时为 null）。
         /// </summary>
         public SmokeVolume StartSmoke(Part part, RescueSmokeConfig cfg)
         {
@@ -292,7 +293,7 @@ namespace RescueSmoke
 
             Debug.Log("[RescueSmoke] start smoke at " + pos +
                       " (anchor=" + anchor.name + ", bottom=" + effective.bottomWidth + "m top=" + effective.topWidth +
-                      "m height=" + effective.height + "m windLeanMax=" + effective.windLeanMax +
+                      "m height=" + effective.height + "m windLeanDegMax=" + effective.windLeanDegMax +
                       "m fadeOut=" + effective.fadeOut + "s)");
             return volume;
         }

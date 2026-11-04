@@ -39,8 +39,11 @@ namespace RescueSmoke
         /// <summary>烟柱高度（米），默认 30。</summary>
         public float height = 30f;
 
-        /// <summary>风驱动顶部倾斜的上限（米），默认 15；0 表示不受风影响，钳到 0..30。</summary>
-        public float windLeanMax = 15f;
+        /// <summary>
+        /// 烟柱最大倾斜角（度），默认 45；0 = 不倾斜，90 = 可被风吹到水平。钳到 0..90。
+        /// 实际倾角由风速决定：<c>clamp(风速 × 1.5°, 0, 本值)</c>。
+        /// </summary>
+        public float windLeanDegMax = 45f;
 
         /// <summary>关闭后淡出时长（秒），默认 15，钳到 3..60。</summary>
         public float fadeOut = 15f;
@@ -66,14 +69,18 @@ namespace RescueSmoke
         private const float MaxTopWidth = 40f;
         private const float MinHeight = 4f;
         private const float MaxHeight = 120f;
-        private const float MinWindLean = 0f;
-        private const float MaxWindLean = 30f;
+        private const float MinWindLeanDeg = 0f;
+        private const float MaxWindLeanDeg = 90f;
+        /// <summary>旧键 windLeanMax（米）折算成角度的系数：1 m ≈ 2°（30 m 高时 tan θ ≈ 米/30）。</summary>
+        private const float LegacyMetersToDegrees = 2f;
         private const float MinFadeOut = 3f;
         private const float MaxFadeOut = 60f;
 
         /// <summary>
         /// 从配置键值对创建配置。缺失或非法的键保留默认值；
-        /// steps 钳到 8..128，maxSmokes 钳到 1..16，windLeanMax 钳到 0..30。
+        /// steps 钳到 8..128，maxSmokes 钳到 1..16，windLeanDegMax 钳到 0..90。
+        /// 旧键 windLeanMax（米，已废弃）仍可读：按 <c>deg = clamp(meters × 2, 0, 90)</c> 折算，
+        /// 同时存在时新键 windLeanDegMax 优先。
         /// </summary>
         public static RescueSmokeConfig Load(IReadOnlyDictionary<string, string> values)
         {
@@ -179,13 +186,25 @@ namespace RescueSmoke
                 }
             }
 
-            // 0 是合法值（= 顶部不受风影响）；负值钳到 0，NaN/Infinity/非法文本保留默认 15。
-            if (TryGet(values, "windLeanMax", out text))
+            // 0 是合法值（= 不倾斜）；负值钳到 0，NaN/Infinity/非法文本保留默认 45。
+            // 新键 windLeanDegMax 优先；旧键 windLeanMax（米）按 2°/m 折算，标注 deprecated。
+            if (TryGet(values, "windLeanDegMax", out text))
             {
-                float windLeanMax;
-                if (TryParseFloat(text, out windLeanMax))
+                float windLeanDegMax;
+                if (TryParseFloat(text, out windLeanDegMax))
                 {
-                    cfg.windLeanMax = Clamp(windLeanMax, MinWindLean, MaxWindLean);
+                    cfg.windLeanDegMax = Clamp(windLeanDegMax, MinWindLeanDeg, MaxWindLeanDeg);
+                }
+            }
+            else if (TryGet(values, "windLeanMax", out text))
+            {
+                float legacyWindLeanMax;
+                if (TryParseFloat(text, out legacyWindLeanMax))
+                {
+                    cfg.windLeanDegMax = Clamp(
+                        legacyWindLeanMax * LegacyMetersToDegrees,
+                        MinWindLeanDeg,
+                        MaxWindLeanDeg);
                 }
             }
 

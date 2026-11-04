@@ -4,8 +4,10 @@ using UnityEngine.Rendering;
 namespace RescueSmoke
 {
     /// <summary>
-    /// 单个烟源（世界轴对齐体积盒 + raymarch 材质）。
-    /// v7：烟柱锚定在小绿人脚底并跟随移动；风驱动顶部倾斜（不累积位移）；
+    /// 单个烟源（可绕底部锚点倾斜的体积盒 + raymarch 材质）。
+    /// v8：烟柱锚定在小绿人脚底并跟随移动；风按「风速 × 1.5°（上限 0..90°）」决定倾角，
+    /// 整根烟柱绕底部锚点朝下风方向倾斜/躺倒——_Up 传倾斜后的烟柱轴，盒体/中心/相机判定
+    /// 都使用同一根轴，因此 90° 时顶部偏移 = 烟柱高度，不会发散，也不需要为倾斜加宽盒体。
     /// 密度不再受固定半径轮廓约束，而是「羽流包络 × 3D 噪声团块 × 涡旋位移」，
     /// 边缘自然破碎、越高越散、根部细而浓；暖橙 + 轻微自发光。
     /// 加载不到自定义 shader 时回退到内置半透明 shader（占位路径保持不变）。
@@ -27,14 +29,14 @@ namespace RescueSmoke
         /// <summary>顶部倾斜对风变化的平滑时间常数（秒）。</summary>
         private const float WindSmoothSeconds = 1.5f;
 
-        /// <summary>默认顶部倾斜上限（米）：无 cfg 时 15 m（30 m 高时约 27°）。</summary>
-        private const float DefaultWindLeanMax = 15f;
+        /// <summary>烟柱轴转向的一阶平滑速率（1/s）：0.8 → 时间常数约 1.25 s，避免风速突变时瞬移。</summary>
+        private const float LeanSmoothRate = 0.8f;
 
-        /// <summary>弱风时的最小倾斜（米）：微风也要看得出倾斜，但不夸张。</summary>
-        private const float MinLeanMeters = 3f;
+        /// <summary>默认最大倾角（度）：无 cfg/难度选项时 45°。</summary>
+        private const float DefaultWindLeanDegMax = 45f;
 
-        /// <summary>倾斜上限的硬上界（米）：与难度选项/配置的 0..30 一致。</summary>
-        private const float MaxWindLeanMeters = 30f;
+        /// <summary>倾角硬上界（度）：90° = 可被风吹到水平。</summary>
+        private const float MaxWindLeanDeg = 90f;
 
         /// <summary>关闭淡出的默认时长（秒）；被 cfg.fadeOut 覆盖。</summary>
         private const float DefaultFadeOutSeconds = 15f;
@@ -115,18 +117,19 @@ namespace RescueSmoke
         private bool _isVolumeMaterial;
         private Vector3 _basePos;
         private Vector3 _up = Vector3.up;
+        /// <summary>烟柱轴（世界坐标，单位向量）：整根烟柱绕底部锚点绕到这里；初值 = up。</summary>
+        private Vector3 _leanAxis = Vector3.up;
         private Vector3 _center;
         private Vector3 _boxSize;
         private float _height = 30f;
         private float _bottomRadius = 0.175f;
         private float _topRadius = 4.5f;
-        private float _windLeanMax = DefaultWindLeanMax;
+        private float _windLeanDegMax = DefaultWindLeanDegMax;
         private float _topWidth = 9f;
         private float _paramRefreshAt;
         private float _grow;
         private Vector3 _leanTarget;
         private Vector3 _leanWorld;
-        private Vector2 _leanLocal;
         private bool _windInitialized;
         private bool _windLogged;
         private float _nextWindSampleTime;
@@ -152,7 +155,7 @@ namespace RescueSmoke
         /// <summary>屏幕覆盖盒相对烟柱/相机的余量（米）。</summary>
         private const float CoverMargin = 2f;
 
-        /// <summary>盒体（Transform）是否需要重写；锚点静止时跳过，节省每帧写入。</summary>
+        /// <summary>盒体（Transform）是否需要重写；锚点/烟柱轴静止时跳过，节省每帧写入。</summary>
         private bool _boxDirty = true;
 
         /// <summary>当前屏幕覆盖盒的半径；-1 表示尚未计算。</summary>
@@ -207,11 +210,11 @@ namespace RescueSmoke
             float bottomWidth = Mathf.Clamp(Sanitize(effective.bottomWidth, 0.35f), 0.2f, topWidth);
             float height = Mathf.Clamp(Sanitize(effective.height, 30f), 4f, 120f);
             float fadeOut = Mathf.Clamp(Sanitize(effective.fadeOut, DefaultFadeOutSeconds), 3f, 60f);
-            // 0 是合法值（= 不受风影响），所以用 SanitizeScale 而不是 Sanitize。
-            float windLeanMax = Mathf.Clamp(
-                SanitizeScale(effective.windLeanMax, DefaultWindLeanMax),
+            // 0 是合法值（= 不倾斜），所以用 SanitizeScale 而不是 Sanitize。
+            float windLeanDegMax = Mathf.Clamp(
+                SanitizeScale(effective.windLeanDegMax, DefaultWindLeanDegMax),
                 0f,
-                MaxWindLeanMeters);
+                MaxWindLeanDeg);
 
             _baseColor = new Color(
                 SanitizeColor(effective.r, 1f),
@@ -228,16 +231,18 @@ namespace RescueSmoke
             _basePos = new Vector3(worldPos.x, worldPos.y, worldPos.z);
             // KSP 飞行场景的世界 y 轴是行星极轴，不是当地「上」；烟柱必须沿当地地表法线。
             _up = ResolveUp(worldPos);
+            // 初始烟柱轴 = 当地 up；UpdateWindLean 会绕底部锚点把它平滑转向风的下风方向。
+            _leanAxis = _up;
             _height = height;
             _bottomRadius = bottomWidth * 0.5f;
             _topRadius = topWidth * 0.5f;
             _topWidth = topWidth;
-            _windLeanMax = windLeanMax;
+            _windLeanDegMax = windLeanDegMax;
 
-            // 盒宽 = 顶部直径 + 余量 + 两侧最大倾斜；倾斜上限越大盒越宽（至少按旧版 10 m 预留）。
-            float width = topWidth * 1.5f + 4f + 2f * Mathf.Max(10f, _windLeanMax);
+            // 盒宽只覆盖烟柱自身；倾斜由整根烟柱（OBB）绕底部旋转承担，不再按倾角预留宽度。
+            float width = topWidth * 1.5f + 4f;
             _boxSize = new Vector3(width, height, width);
-            _center = _basePos + _up * (height * 0.5f);
+            _center = _basePos + _leanAxis * (height * 0.5f);
 
             _follow = follow;
             _footOffset = SanitizeScale(footOffset, 0.9f);
@@ -249,7 +254,6 @@ namespace RescueSmoke
             _seed = Random.Range(0f, 1000f);
             _leanTarget = Vector3.zero;
             _leanWorld = Vector3.zero;
-            _leanLocal = Vector2.zero;
             _windInitialized = false;
             _windLogged = false;
             _nextWindSampleTime = 0f;
@@ -261,7 +265,7 @@ namespace RescueSmoke
             // 初始先用一个盖住烟柱的大盒；第一帧 UpdateBox 会按相机距离再放大。
             float initialCover = Mathf.Max(height * 0.5f, width * 0.5f) + CoverMargin;
             transform.position = _center;
-            transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
+            transform.rotation = Quaternion.FromToRotation(Vector3.up, _leanAxis);
             transform.localScale = new Vector3(initialCover * 2f, initialCover * 2f, initialCover * 2f);
 
             MeshFilter filter = GetComponent<MeshFilter>();
@@ -340,7 +344,7 @@ namespace RescueSmoke
 
         /// <summary>
         /// 飞行中修改 KSP 难度选项（ESC → 设置 → 难度选项 → 求救烟雾）后实时生效：
-        /// 每 0.5 s 读一次 <see cref="RescueSmokeParams.Current"/>，更新烟柱高度、风倾上限与盒宽。
+        /// 每 0.5 s 读一次 <see cref="RescueSmokeParams.Current"/>，更新烟柱高度与最大倾角。
         /// 难度选项优先于 cfg/patch；读不到时保持当前值。
         /// </summary>
         private void RefreshDifficultyParams()
@@ -359,19 +363,19 @@ namespace RescueSmoke
             }
 
             float height = Mathf.Clamp(current.height, 10f, 60f);
-            float leanMax = Mathf.Clamp(current.windLean, 0f, 30f);
+            float leanDegMax = Mathf.Clamp(current.windLeanDeg, 0f, MaxWindLeanDeg);
             if (float.IsNaN(height) || float.IsInfinity(height) ||
-                float.IsNaN(leanMax) || float.IsInfinity(leanMax))
+                float.IsNaN(leanDegMax) || float.IsInfinity(leanDegMax))
             {
                 return;
             }
 
-            _windLeanMax = leanMax;
+            _windLeanDegMax = leanDegMax;
             if (Mathf.Abs(height - _height) > 0.01f)
             {
                 _height = height;
-                float width = _topWidth * 1.5f + 4f + 2f * Mathf.Max(10f, _windLeanMax);
-                _boxSize = new Vector3(width, _height, width);
+                // 盒宽只由顶宽决定（倾斜由 OBB 旋转承担），高度变化只改 y。
+                _boxSize = new Vector3(_boxSize.x, _height, _boxSize.z);
                 _boxDirty = true;
             }
         }
@@ -409,9 +413,9 @@ namespace RescueSmoke
 
         /// <summary>
         /// 每 0.5 s 采样一次风（KWP → VEFX → 默认轻风），平滑 1.5 s；
-        /// 去掉 up 分量后转换到 shader 的局部 right/fwd 基，限幅为顶部最大 <see cref="_windLeanMax"/> 米
-        /// （默认 15 m，可由难度选项/配置改为 0..30）。
-        /// 不累积位移：风只改变烟柱顶部相对根部的偏移。
+        /// 去掉 up 分量后得到水平风速，按 <c>clamp(speed × 1.5, 0, _windLeanDegMax)</c> 换算倾角，
+        /// 再把整根烟柱轴从 up 平滑倾向风的下风方向（Slerp，时间常数约 1.25 s）。
+        /// 不累积位移：90° 时烟柱水平躺倒，顶部偏移 = 烟柱高度，不会发散。
         /// </summary>
         private void UpdateWindLean()
         {
@@ -428,7 +432,6 @@ namespace RescueSmoke
 
             if (!_windInitialized)
             {
-                _leanLocal = Vector2.zero;
                 return;
             }
 
@@ -439,29 +442,37 @@ namespace RescueSmoke
 
             // 只保留水平分量：垂直风不应把整根烟柱抬离地面。
             Vector3 windXZ = _leanWorld - _up * Vector3.Dot(_leanWorld, _up);
+            float speed = windXZ.magnitude;
+            float targetDeg = Mathf.Clamp(
+                speed * WindMath.DegreesPerMeterPerSecond, 0f, _windLeanDegMax);
+            Vector3 horizDir = speed > 1e-3f ? windXZ / speed : Vector3.zero;
+            float rad = targetDeg * Mathf.Deg2Rad;
+            Vector3 targetAxis = horizDir.sqrMagnitude > 1e-6f
+                ? (_up * Mathf.Cos(rad) + horizDir * Mathf.Sin(rad)).normalized
+                : _up;
 
-            // 与 shader 完全一致的局部水平基。
-            Vector3 helper = Mathf.Abs(_up.y) < 0.99f ? Vector3.up : Vector3.right;
-            Vector3 right = Vector3.Cross(_up, helper).normalized;
-            Vector3 fwd = Vector3.Cross(right, _up).normalized;
+            Vector3 nextAxis = Vector3.Slerp(
+                _leanAxis,
+                targetAxis,
+                1f - Mathf.Exp(-Time.deltaTime * LeanSmoothRate));
 
-            // 倾斜随风速增大：至少 3 m，上限由难度选项/配置控制（默认 15 m）。
-            // 用 Min(Max(...)) 而不是 Clamp：上限小于 3 m（含 0）时仍严格服从上限。
-            float leanCap = Mathf.Min(
-                Mathf.Max(windXZ.magnitude * 0.6f, MinLeanMeters),
-                _windLeanMax);
-            WindMath.Lean2 lean = WindMath.ClampLean(
-                Vector3.Dot(windXZ, right),
-                Vector3.Dot(windXZ, fwd),
-                leanCap);
+            // 足够接近时吸附到目标，避免 Slerp 渐近导致每帧重写 Transform。
+            if ((nextAxis - targetAxis).sqrMagnitude <= 1e-10f)
+            {
+                nextAxis = targetAxis;
+            }
 
-            _leanLocal = new Vector2(lean.x, lean.y);
+            if ((nextAxis - _leanAxis).sqrMagnitude > 1e-12f)
+            {
+                _leanAxis = nextAxis;
+                _boxDirty = true;
+            }
 
             if (!_windLogged)
             {
                 _windLogged = true;
-                Debug.Log("[RescueSmoke] wind local lean=" + _leanLocal +
-                          " worldXZ=" + windXZ.magnitude.ToString("F2") + " m/s");
+                Debug.Log("[RescueSmoke] wind lean=" + targetDeg.ToString("F1") +
+                          "° axis=" + _leanAxis + " speed=" + speed.ToString("F2") + " m/s");
             }
         }
 
@@ -485,16 +496,16 @@ namespace RescueSmoke
         /// <summary>
         /// 维护烟柱中心与屏幕覆盖盒。
         /// mesh 的 Transform 是「覆盖盒」：放大到包住烟柱和相机，让 Cull Front 的内表面
-        /// 始终覆盖屏幕；shader 里的 <c>_BoxSize</c>/<c>_Center</c> 才是烟柱密度盒。
-        /// 覆盖盒若与烟柱同尺寸，相机进出盒体时可见背面范围突变，烟会被盒边切掉一块。
+        /// 始终覆盖屏幕；shader 里的 <c>_BoxSize</c>/<c>_Center</c> 与 <c>_Up</c>（= 烟柱轴）
+        /// 才是烟柱密度盒。覆盖盒若与烟柱同尺寸，相机进出盒体时可见背面范围突变，烟会被盒边切掉一块。
         /// </summary>
         private void UpdateBox()
         {
             bool moved = _boxDirty;
             if (moved)
             {
-                // 烟柱中心在 base + up*H/2，并绕世界 up 轴旋转，使局部 y 指向当地 up。
-                _center = _basePos + _up * (_height * 0.5f);
+                // 整根烟柱绕底部锚点倾斜：中心 = base + leanAxis × H/2。
+                _center = _basePos + _leanAxis * (_height * 0.5f);
                 _boxDirty = false;
             }
 
@@ -508,15 +519,15 @@ namespace RescueSmoke
             {
                 _coverRadius = radius;
                 transform.position = _center;
-                transform.rotation = Quaternion.FromToRotation(Vector3.up, _up);
+                transform.rotation = Quaternion.FromToRotation(Vector3.up, _leanAxis);
                 transform.localScale = new Vector3(radius * 2f, radius * 2f, radius * 2f);
             }
 
             if (cam != null)
             {
                 Vector3 rel = camPos - _basePos;
-                float along = Vector3.Dot(rel, _up);
-                Vector3 radial = rel - _up * along;
+                float along = Vector3.Dot(rel, _leanAxis);
+                Vector3 radial = rel - _leanAxis * along;
                 float radialLimit = _boxSize.x * 0.5f + 0.25f;
                 bool inside = along >= -0.25f && along <= _height + 0.25f &&
                               radial.sqrMagnitude <= radialLimit * radialLimit;
@@ -616,7 +627,8 @@ namespace RescueSmoke
             _material.SetColor(AmbientColorProperty, ambientColor);
             _material.SetFloat(DensityProperty, _density * Mathf.Clamp01(alpha));
             _material.SetVector(BasePosProperty, new Vector4(_basePos.x, _basePos.y, _basePos.z, 0f));
-            _material.SetVector(UpProperty, new Vector4(_up.x, _up.y, _up.z, 0f));
+            // v8：_Up 传倾斜后的烟柱轴，整根烟柱绕底部锚点倾斜；shader 的局部基/高度轴随之旋转。
+            _material.SetVector(UpProperty, new Vector4(_leanAxis.x, _leanAxis.y, _leanAxis.z, 0f));
             _material.SetVector(BoxSizeProperty, new Vector4(_boxSize.x, _boxSize.y, _boxSize.z, 0f));
             _material.SetVector(CenterProperty, new Vector4(_center.x, _center.y, _center.z, 0f));
             _material.SetFloat(StepsProperty, _steps);
@@ -633,8 +645,8 @@ namespace RescueSmoke
             _material.SetFloat(BottomRadiusProperty, _bottomRadius);
             _material.SetFloat(TopRadiusProperty, _topRadius);
             _material.SetFloat(GrowProperty, Mathf.Clamp01(_grow));
-            // 风驱动的顶部倾斜（局部 right/fwd，米）；不累积位移，_WindOffset 保持零。
-            _material.SetVector(LeanProperty, new Vector4(_leanLocal.x, _leanLocal.y, 0f, 0f));
+            // v8：倾斜已由 _Up（烟柱轴）承担，_Lean 的弯曲偏移不再需要，固定传零。
+            _material.SetVector(LeanProperty, Vector4.zero);
             _material.SetVector(WindOffsetProperty, Vector4.zero);
             _material.SetVector(SunDirProperty, new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
             _material.SetColor(SunColorProperty, sunColor);
