@@ -73,6 +73,34 @@ namespace RescueSmoke
                 }
             }
 
+            // 设计 §5.6 的全局 cfg 用 colorR/colorG/colorB 三个键；单独给出的分量覆盖 color 的结果。
+            if (TryGet(values, "colorR", out text))
+            {
+                float r;
+                if (TryParseFloat(text, out r))
+                {
+                    cfg.r = Clamp01(r);
+                }
+            }
+
+            if (TryGet(values, "colorG", out text))
+            {
+                float g;
+                if (TryParseFloat(text, out g))
+                {
+                    cfg.g = Clamp01(g);
+                }
+            }
+
+            if (TryGet(values, "colorB", out text))
+            {
+                float b;
+                if (TryParseFloat(text, out b))
+                {
+                    cfg.b = Clamp01(b);
+                }
+            }
+
             if (TryGet(values, "duration", out text))
             {
                 float duration;
@@ -175,6 +203,21 @@ namespace RescueSmoke
             if (value > max)
             {
                 return max;
+            }
+
+            return value;
+        }
+
+        private static float Clamp01(float value)
+        {
+            if (value < 0f)
+            {
+                return 0f;
+            }
+
+            if (value > 1f)
+            {
+                return 1f;
             }
 
             return value;

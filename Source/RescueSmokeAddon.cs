@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -7,7 +9,8 @@ namespace RescueSmoke
     /// <summary>
     /// 全局单例（跨场景常驻）：管理所有烟源 GameObject 的生成、数量上限与清理。
     /// 材质/生命周期细节在 <see cref="SmokeVolume"/>。Task 4 起把内置占位材质
-    /// 换成真体积 raymarch 材质，本类的生成/上限逻辑不需要改。
+    /// 换成真体积 raymarch 材质；Task 8 起额外读 <c>PluginData\RescueSmoke.cfg</c>
+    /// 的全局配置（<see cref="GlobalConfig"/>），并在场景切换时清空烟源。
     /// </summary>
     [KSPAddon(KSPAddon.Startup.EveryScene, true)]
     public class RescueSmokeAddon : MonoBehaviour
@@ -15,10 +18,36 @@ namespace RescueSmoke
         /// <summary>当前场景中的唯一实例；未就绪时为 null。</summary>
         public static RescueSmokeAddon Instance { get; private set; }
 
+        /// <summary>
+        /// 全局配置（<c>GameData\RescueSmoke\PluginData\RescueSmoke.cfg</c> 的
+        /// <c>RESCUE_SMOKE</c> 节点）；null = 文件缺失或读取失败，此时用 PartModule 传入的配置。
+        /// </summary>
+        public RescueSmokeConfig GlobalConfig { get; private set; }
+
+        /// <summary>当前存活（未销毁、未过期）的烟源数。</summary>
+        public int Count
+        {
+            get
+            {
+                PruneDestroyed();
+                return _volumes.Count;
+            }
+        }
+
         private const string VolumeObjectName = "RescueSmokeVolume";
+        private const string GlobalConfigNodeName = "RESCUE_SMOKE";
+        private const string GlobalConfigRelativePath = "GameData/RescueSmoke/PluginData/RescueSmoke.cfg";
         private const float FootOffset = 0.9f;
         private const int MinMaxSmokes = 1;
         private const int MaxMaxSmokes = 16;
+
+        /// <summary>全局 cfg 里会解析的键（与 <see cref="RescueSmokeConfig.Load"/> 对应）。</summary>
+        private static readonly string[] GlobalConfigKeys =
+        {
+            "color", "colorR", "colorG", "colorB",
+            "duration", "width", "height", "steps", "maxSmokes",
+            "windScale", "followPlayer"
+        };
 
         private readonly List<SmokeVolume> _volumes = new List<SmokeVolume>();
 
@@ -31,8 +60,111 @@ namespace RescueSmoke
             }
 
             Instance = this;
+            LoadGlobalConfig();
             LoadVolumeShader();
+
+            if (GameEvents.onLevelWasLoaded != null)
+            {
+                GameEvents.onLevelWasLoaded.Add(OnGameSceneLoaded);
+            }
+
             DontDestroyOnLoad(gameObject);
+        }
+
+        /// <summary>
+        /// 启动时读一次全局配置。配置文件缺失/解析失败只 LogWarning，<see cref="GlobalConfig"/> 留 null，
+        /// Spawn 时回落到 PartModule 传入的配置。
+        /// </summary>
+        private void LoadGlobalConfig()
+        {
+            GlobalConfig = null;
+
+            try
+            {
+                ConfigNode node = ResolveGlobalConfigNode();
+                if (node == null)
+                {
+                    Debug.LogWarning("[RescueSmoke] no " + GlobalConfigNodeName +
+                                     " node found; using module config");
+                    return;
+                }
+
+                GlobalConfig = RescueSmokeConfig.Load(ToDictionary(node));
+                Debug.Log("[RescueSmoke] global config loaded: steps=" + GlobalConfig.steps +
+                          " maxSmokes=" + GlobalConfig.maxSmokes +
+                          " windScale=" + GlobalConfig.windScale);
+            }
+            catch (Exception exception)
+            {
+                GlobalConfig = null;
+                Debug.LogWarning("[RescueSmoke] global config load failed: " + exception.Message +
+                                 "; using module config");
+            }
+        }
+
+        /// <summary>
+        /// 取全局配置节点：先按路径直读 <c>GameData/RescueSmoke/PluginData/RescueSmoke.cfg</c>
+        /// —— KSP 的 <c>UrlDir</c> 扫描会明确跳过名为 <c>PluginData</c> 的目录，
+        /// 所以 <see cref="GameDatabase"/> 里查不到这个文件；再退一步查 GameDatabase，
+        /// 允许把同名节点放到 PluginData 之外或由 ModuleManager 打补丁。
+        /// </summary>
+        private static ConfigNode ResolveGlobalConfigNode()
+        {
+            string path = KSPUtil.ApplicationRootPath + GlobalConfigRelativePath;
+            if (File.Exists(path))
+            {
+                ConfigNode file = ConfigNode.Load(path);
+                if (file == null)
+                {
+                    Debug.LogWarning("[RescueSmoke] config file unreadable: " + path);
+                }
+                else if (!file.HasNode(GlobalConfigNodeName))
+                {
+                    Debug.LogWarning("[RescueSmoke] " + path + " has no " + GlobalConfigNodeName + " node");
+                }
+                else
+                {
+                    return file.GetNode(GlobalConfigNodeName);
+                }
+            }
+            else
+            {
+                Debug.LogWarning("[RescueSmoke] config file not found: " + path);
+            }
+
+            GameDatabase database = GameDatabase.Instance;
+            if (database != null)
+            {
+                ConfigNode[] nodes = database.GetConfigNodes(GlobalConfigNodeName);
+                if (nodes != null && nodes.Length > 0)
+                {
+                    if (nodes.Length > 1)
+                    {
+                        Debug.LogWarning("[RescueSmoke] " + nodes.Length + " " + GlobalConfigNodeName +
+                                         " nodes in GameDatabase; using the first");
+                    }
+
+                    return nodes[0];
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>把 ConfigNode 的已知键转成 <see cref="RescueSmokeConfig.Load"/> 需要的字典。</summary>
+        private static Dictionary<string, string> ToDictionary(ConfigNode node)
+        {
+            Dictionary<string, string> values = new Dictionary<string, string>();
+            for (int i = 0; i < GlobalConfigKeys.Length; i++)
+            {
+                string key = GlobalConfigKeys[i];
+                if (node.HasValue(key))
+                {
+                    values[key] = node.GetValue(key);
+                }
+            }
+
+            return values;
         }
 
         /// <summary>
@@ -57,9 +189,20 @@ namespace RescueSmoke
             PruneDestroyed();
         }
 
+        /// <summary>场景切换：清空旧场景残留的烟源（GameObject 自己也会被场景卸载销毁，这里只是保险）。</summary>
+        private void OnGameSceneLoaded(GameScenes scene)
+        {
+            ClearAll();
+        }
+
         private void OnDestroy()
         {
-            _volumes.Clear();
+            if (GameEvents.onLevelWasLoaded != null)
+            {
+                GameEvents.onLevelWasLoaded.Remove(OnGameSceneLoaded);
+            }
+
+            ClearAll();
 
             if (Instance == this)
             {
@@ -69,7 +212,7 @@ namespace RescueSmoke
 
         /// <summary>
         /// 在 <paramref name="part"/> 脚底生成一个烟源；超过 <see cref="RescueSmokeConfig.maxSmokes"/>
-        /// 时先销毁最旧的。返回前会记录 spawn 日志。
+        /// 时先销毁最旧的。全局配置存在时用它覆盖 <paramref name="cfg"/>。返回前会记录 spawn 日志。
         /// </summary>
         public void Spawn(Part part, RescueSmokeConfig cfg)
         {
@@ -79,10 +222,7 @@ namespace RescueSmoke
                 return;
             }
 
-            if (cfg == null)
-            {
-                cfg = new RescueSmokeConfig();
-            }
+            RescueSmokeConfig effective = GlobalConfig ?? cfg ?? new RescueSmokeConfig();
 
             Vector3 pos = part.transform.position - part.transform.up * FootOffset;
 
@@ -93,7 +233,7 @@ namespace RescueSmoke
             }
 
             PruneDestroyed();
-            EnforceLimit(cfg.maxSmokes);
+            EnforceLimit(effective.maxSmokes);
 
             GameObject go = new GameObject(VolumeObjectName);
             go.transform.position = pos;
@@ -107,7 +247,7 @@ namespace RescueSmoke
             renderer.receiveShadows = false;
 
             SmokeVolume volume = go.AddComponent<SmokeVolume>();
-            volume.Init(pos, cfg);
+            volume.Init(pos, effective);
             _volumes.Add(volume);
 
             Debug.Log("[RescueSmoke] spawn at " + pos);

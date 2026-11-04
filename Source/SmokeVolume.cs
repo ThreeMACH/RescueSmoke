@@ -44,6 +44,12 @@ namespace RescueSmoke
         /// <summary>软深度距离（米）：避免烟贴地/贴船时被硬切。</summary>
         private const float SoftDistance = 1.5f;
 
+        /// <summary>同屏烟源达到该数量后，新烟源降级到 <see cref="LowTierSteps"/> 步（质量档）。</summary>
+        private const int HighLoadVolumeCount = 6;
+
+        /// <summary>高负载档的光线步进上限。</summary>
+        private const int LowTierSteps = 32;
+
         private static Shader _shader;
 
         private MeshRenderer _renderer;
@@ -59,6 +65,7 @@ namespace RescueSmoke
         private int _steps = 48;
         private float _density = DefaultDensity;
         private float _baseY;
+        private float _windScale = 1f;
 
         /// <summary>生命周期进度 0..1（未初始化时为 0）。</summary>
         public float Age01
@@ -88,9 +95,10 @@ namespace RescueSmoke
             _center = new Vector3(worldPos.x, worldPos.y + height * 0.5f, worldPos.z);
             _baseY = _center.y;
             _boxSize = new Vector3(width, height, width);
-            _steps = Mathf.Max(1, effective.steps);
+            _steps = ResolveSteps(effective.steps);
             _density = DefaultDensity;
             _windOffset = Vector3.zero;
+            _windScale = SanitizeScale(effective.windScale, 1f);
 
             transform.position = new Vector3(_center.x, _center.y - height * 0.5f, _center.z);
             transform.rotation = Quaternion.identity;
@@ -158,6 +166,15 @@ namespace RescueSmoke
             // 烟柱上升：渐近式（前 25 s 升到约 16 m，之后缓慢趋近 25 m），不会无限升高。
             float rise = RiseCapMeters * (1f - Mathf.Exp(-_age / RiseTauSeconds));
             _center.y = _baseY + rise;
+
+            // 风偏移：按 worldPos/time 采样 VEFX 风场累加（读不到时是默认风）。
+            // 越靠上偏移越大暂不细分，按设计 §5.5 保持简单。
+            if (_windScale > 0f)
+            {
+                Planetarium planetarium = Planetarium.fetch;
+                double universalTime = planetarium != null ? Planetarium.GetUniversalTime() : 0.0;
+                _windOffset += WindSampler.Sample(_center, universalTime) * (_windScale * Time.deltaTime);
+            }
 
             ApplyMaterialState(AlphaForAge());
         }
@@ -315,6 +332,36 @@ namespace RescueSmoke
         private static float Sanitize(float value, float fallback)
         {
             return value > 0f && !float.IsInfinity(value) ? value : fallback;
+        }
+
+        /// <summary>
+        /// 步进数质量档：按 cfg 的值起步；同屏已存在的烟源数 ≥ <see cref="HighLoadVolumeCount"/>
+        /// 时，新烟源把 steps 压到不超过 <see cref="LowTierSteps"/>。
+        /// 注意 <see cref="Init"/> 在 <see cref="RescueSmokeAddon.Spawn"/> 里先于入列表调用，
+        /// 因此这里看到的 Count 不含本烟源（第 7 个及以后开始降级）。
+        /// </summary>
+        private static int ResolveSteps(int configuredSteps)
+        {
+            int steps = Mathf.Max(1, configuredSteps);
+
+            RescueSmokeAddon addon = RescueSmokeAddon.Instance;
+            if (addon != null && addon.Count >= HighLoadVolumeCount)
+            {
+                steps = Mathf.Min(steps, LowTierSteps);
+            }
+
+            return steps;
+        }
+
+        /// <summary>0 是合法值（= 不受风影响），只拒绝负数/NaN/Infinity。</summary>
+        private static float SanitizeScale(float value, float fallback)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value) || value < 0f)
+            {
+                return fallback;
+            }
+
+            return value;
         }
 
         private static float SanitizeColor(float value, float fallback)
