@@ -41,4 +41,5 @@ MIT — see [LICENSE](LICENSE).
 
 ## Credits
 
-Developed by **ThreeMACH**. Implementation, testing and documentation assisted by **DeepSeek** (https://github.com/deepseek-ai).
+Developed by **ThreeMACH**. Implementation, testing and documentation generated with **DeepSeek V4.1 Flash** (https://github.com/deepseek-ai).
+
