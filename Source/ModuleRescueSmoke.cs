@@ -1,5 +1,6 @@
 using System.Collections;
 using UnityEngine;
+using KSP.Localization;
 
 namespace RescueSmoke
 {
@@ -222,7 +223,7 @@ namespace RescueSmoke
 
             if (!HasAtmosphere())
             {
-                AutoShutdown("这里没有空气，烟雾无法形成");
+                AutoShutdown(Loc("#autoLOC_RS_NoAtmosphere", "这里没有空气，烟雾无法形成"));
                 return;
             }
 
@@ -247,7 +248,7 @@ namespace RescueSmoke
                 RefreshEventName();
                 RefreshPaw();
                 ScreenMessages.PostScreenMessage(
-                    "无法生成求救烟雾（烟源数量可能已达上限）", 3f, ScreenMessageStyle.UPPER_CENTER);
+                    Loc("#autoLOC_RS_CannotCreate", "无法生成求救烟雾（烟源数量可能已达上限）"), 3f, ScreenMessageStyle.UPPER_CENTER);
             }
         }
 
@@ -266,11 +267,11 @@ namespace RescueSmoke
             smokeActive = false;
             RefreshEventName();
             RefreshPaw();
-            ScreenMessages.PostScreenMessage("烟源数量已达上限，求救烟雾已关闭", 3f, ScreenMessageStyle.UPPER_CENTER);
+            ScreenMessages.PostScreenMessage(Loc("#autoLOC_RS_LimitReached", "烟源数量已达上限，求救烟雾已关闭"), 3f, ScreenMessageStyle.UPPER_CENTER);
         }
 
         /// <summary>PAW 开关事件。</summary>
-        [KSPEvent(guiActive = true, guiActiveUnfocused = true, guiName = "开启求救烟雾")]
+        [KSPEvent(guiActive = true, guiActiveUnfocused = true, guiName = "#autoLOC_RS_Enable")]
         public void ToggleRescueSmoke()
         {
             if (smokeActive)
@@ -293,7 +294,7 @@ namespace RescueSmoke
 
             if (!HasAtmosphere())
             {
-                ScreenMessages.PostScreenMessage("这里没有空气，烟雾无法形成", 3f, ScreenMessageStyle.UPPER_CENTER);
+                ScreenMessages.PostScreenMessage(Loc("#autoLOC_RS_NoAtmosphere", "这里没有空气，烟雾无法形成"), 3f, ScreenMessageStyle.UPPER_CENTER);
                 return;
             }
 
@@ -369,8 +370,19 @@ namespace RescueSmoke
             BaseEvent toggle = Events["ToggleRescueSmoke"];
             if (toggle != null)
             {
-                toggle.guiName = smokeActive ? "关闭求救烟雾" : "开启求救烟雾";
+                toggle.guiName = Loc(smokeActive ? "#autoLOC_RS_Disable" : "#autoLOC_RS_Enable",
+                    smokeActive ? "关闭求救烟雾" : "开启求救烟雾");
             }
+        }
+
+        /// <summary>
+        /// 本地化：优先取 KSP 的 #autoLOC（由 GameData\RescueSmoke\Localization\*.cfg 提供），
+        /// 键缺失/本地化未加载时回退到内置中文，保证任何环境都有可读文字。
+        /// </summary>
+        private static string Loc(string key, string fallback)
+        {
+            string text = Localizer.Format(key);
+            return string.IsNullOrEmpty(text) || text == key || text == "?" ? fallback : text;
         }
 
         private void RefreshPaw()

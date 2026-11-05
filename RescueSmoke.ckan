@@ -5,7 +5,7 @@
   "abstract": "Orange distress smoke for EVA kerbals: toggle a true volumetric orange smoke column that follows the Kerbal and rises vertically.",
   "author": [ "ThreeMACH", "DeepSeek V4.1 Flash" ],
   "license": "MIT",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "ksp_version": "1.12.5",
   "ksp_version_min": "1.12.0",
   "install": [
