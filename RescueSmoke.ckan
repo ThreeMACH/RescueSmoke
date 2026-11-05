@@ -3,9 +3,9 @@
   "identifier": "RescueSmoke",
   "name": "Rescue Smoke",
   "abstract": "Orange distress smoke for EVA kerbals: toggle a true volumetric orange smoke column that follows the Kerbal and rises vertically.",
-  "author": [ "local" ],
-  "license": "restricted",
-  "version": "0.2.0",
+  "author": [ "ThreeMACH" ],
+  "license": "MIT",
+  "version": "1.0.0",
   "ksp_version": "1.12.5",
   "ksp_version_min": "1.12.0",
   "install": [
@@ -16,3 +16,5 @@
   ],
   "tags": [ "effects" ]
 }
+
+
