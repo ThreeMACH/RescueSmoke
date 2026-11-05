@@ -38,3 +38,7 @@ Orange distress smoke for EVA Kerbals in Kerbal Space Program — a true volumet
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Credits
+
+Developed by **ThreeMACH**. Implementation, testing and documentation assisted by **DeepSeek** (https://github.com/deepseek-ai).
