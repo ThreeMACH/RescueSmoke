@@ -1,0 +1,9 @@
+# Build output
+bin/
+obj/
+PreviewOut/
+
+# Local tooling
+.vs/
+*.user
+*.suo
